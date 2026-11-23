@@ -2,6 +2,7 @@
 // The source item gets a pin (offer_blocks) so its own search never re-creates the link; the target link follows the origin item's
 // search for "still listed?" detection and dedupes naturally (offers are keyed by OLX id).
 import { tx, type DB } from '../db.ts';
+import { bump } from './version.ts';
 
 export class MoveError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 type Link = { item_id: number; offer_id: string; status: string; decided_at: string | null; first_seen: string; last_seen: string; removed_at: string | null; out_of_scope: number; moved_from: number | null };
@@ -12,6 +13,7 @@ export function moveOffer(db: DB, o: { from: number; to: number; offerId: string
   if (o.from === o.to) throw new MoveError(400, 'Choose a different item.');
   if (!db.prepare('SELECT 1 FROM items WHERE id=?').get(o.to)) throw new MoveError(400, 'Target item does not exist.');
   if (!['keep', 'pending'].includes(o.mode)) throw new MoveError(400, 'mode must be keep or pending');
+  bump();
   const src = getLink(db, o.from, o.offerId);
   if (!src) throw new MoveError(404, 'Offer is not linked to the source item.');
   return tx(db, () => {
@@ -38,6 +40,7 @@ export function moveOffer(db: DB, o: { from: number; to: number; offerId: string
 }
 
 export function undoMove(db: DB, moveId: number, at = new Date().toISOString()) {
+  bump();
   const m = db.prepare('SELECT * FROM offer_moves WHERE id=?').get(moveId) as any;
   if (!m) throw new MoveError(404, 'Move not found.');
   if (m.undone_at) throw new MoveError(409, 'Already undone.');

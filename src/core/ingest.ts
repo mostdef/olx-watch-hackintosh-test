@@ -1,4 +1,5 @@
 import { tx, type DB } from '../db.ts';
+import { bump } from './version.ts';
 import type { ParsedOffer } from '../olx/parse.ts';
 
 export interface IngestResult {
@@ -17,6 +18,7 @@ export interface IngestResult {
  * - if `complete` (every result page was fetched), links not seen are marked removed
  */
 export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[], at: string, complete: boolean): IngestResult {
+  bump();
   const res: IngestResult = { newOffers: [], newGlobal: [], priceChanges: [], removed: [], outOfScope: [], reappeared: [] };
   const getOffer = db.prepare('SELECT price, currency FROM offers WHERE id = ?');
   const insOffer = db.prepare(`INSERT INTO offers (id,url,title,description,price,currency,negotiable,price_label,location,seller_type,seller_name,params,photos_remote,olx_created_at,year,year_source,first_seen,last_seen)
@@ -80,6 +82,7 @@ export type Decision = 'pending' | 'approved' | 'rejected';
 
 /** Approve / reject / reset an offer for one item. Fully reversible. */
 export function setDecision(db: DB, itemId: number, offerId: string, status: Decision, at = new Date().toISOString()): boolean {
+  bump();
   const r = db
     .prepare(`UPDATE offer_items SET status=?, decided_at=?, out_of_scope=CASE WHEN ?='approved' THEN 0 ELSE out_of_scope END WHERE item_id=? AND offer_id=?`)
     .run(status, status === 'pending' ? null : at, status, itemId, offerId);
@@ -89,6 +92,7 @@ export function setDecision(db: DB, itemId: number, offerId: string, status: Dec
 /** After editing an item's search scope: flag stored offers that fail the new local filters (terms / price / condition).
  *  Server-side changes (query, category, location) are resolved by the next complete scan. Nothing is deleted. */
 export function flagOutOfScope(db: DB, itemId: number, at = new Date().toISOString(), scopeReason?: (cfg: any, o: any) => string | null): number {
+  bump();
   const item = db.prepare('SELECT require_terms, exclude_terms, price_min, price_max, condition, year_min, year_max, year_unknown_ok FROM items WHERE id=?').get(itemId) as any;
   db.prepare('UPDATE items SET scope_changed_at=? WHERE id=?').run(at, itemId);
   if (!scopeReason) return 0;

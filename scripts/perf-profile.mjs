@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const CHECK = process.argv.includes('--check'), NET = arg('--net', '3g'), DB = arg('--db', 'data/olx-watch.db'), PORT = 4815, BASE = `http://localhost:${PORT}`, PBASE = 'http://localhost:4816';
-const NETS = { '4g': { latency: 170, down: 9e6 / 8, up: 4e6 / 8 }, '3g': { latency: 150, down: 1.6e6 / 8, up: 0.75e6 / 8 } };
+const NETS = { '4g': { latency: 170, down: 9e6 / 8, up: 4e6 / 8 }, '3g': { latency: 150, down: 1.6e6 / 8, up: 0.75e6 / 8 }, 'lte100': { latency: 100, down: 5e6 / 8, up: 2e6 / 8 } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 import { slowProxy } from './slowproxy.mjs';
 import { copyFileSync, mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
@@ -41,6 +41,7 @@ async function scenario(name, hash, { warm = false, settle = 1800 } = {}) {
   const j = JSON.parse(m);
   const fin = events.filter((e) => e.method === 'Network.loadingFinished'), bytes = fin.reduce((a, e) => a + (e.params.encodedDataLength || 0), 0);
   const apiMs = j.api.reduce((a, x) => a + x.ms, 0), apiKB = j.api.reduce((a, x) => a + x.kb, 0);
+  if (process.argv.includes('--verbose')) console.log(`  ${name}: ` + j.api.map((x) => `${x.u} ${x.ms}ms ${x.kb}KB${x.sw ? ' sw' : ''}`).join(' | '));
   rows.push({ scenario: name, 'first content ms': j.content, 'interactive ms': j.tti, 'TBT ms': j.tbt, 'long tasks': j.longs, nodes: j.nodes, requests: j.res, 'KB total': Math.round(bytes / 1024), 'api calls': j.api.length, 'api KB': +apiKB.toFixed(1), 'slowest api ms': Math.max(0, ...j.api.map((x) => x.ms)), sw: j.sw ? 'yes' : 'no' });
   return j;
 }

@@ -20,6 +20,7 @@ import { ensureThumb, THUMB_DIR } from './photos.ts';
 import { health, healthReport } from './health.ts';
 import { log } from './log.ts';
 import { pendingCount } from './core/alerts.ts';
+import { dataVersion, bump } from './core/version.ts';
 import { moveOffer, undoMove, moveTargets, MoveError } from './core/moves.ts';
 import { getPushConfig, pushStatus, saveSubscription, removeSubscription, sendTestPush, validateSubscription, type PushDeps } from './push/service.ts';
 import { getMailConfig, type MailConfig } from './mail/config.ts';
@@ -75,9 +76,16 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     await next();
     const res = c.res; const ae = c.req.header('accept-encoding') ?? '';
     if (!res || res.headers.get('content-encoding') || !/json/.test(res.headers.get('content-type') ?? '') || c.req.path.startsWith('/api/diag') || !/\b(br|gzip)\b/.test(ae)) return;
-    const raw = Buffer.from(await res.arrayBuffer()); if (raw.length < 1024) { c.res = new Response(raw, { status: res.status, headers: res.headers }); return; }
+    const raw = Buffer.from(await res.arrayBuffer());
+    if (c.req.method === 'GET' && res.status === 200 && !/^\/api\/(push|digest)/.test(c.req.path)) {          // validators: repeat requests become tiny 304s
+      const etag = `"${createHash('sha1').update(raw).digest('hex').slice(0, 16)}"`;
+      const h0 = new Headers(res.headers); h0.set('etag', etag); h0.set('cache-control', h0.get('cache-control') ?? 'no-cache');
+      if (c.req.header('if-none-match') === etag) { c.res = new Response(null, { status: 304, headers: { etag, 'cache-control': 'no-cache' } }); return; }
+      c.res = new Response(raw, { status: 200, headers: h0 });
+    }
+    if (raw.length < 1024) { c.res = c.res ?? new Response(raw, { status: res.status, headers: res.headers }); return; }
     const useBr = /\bbr\b/.test(ae); const body = useBr ? await br(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } }) : await gz(raw);
-    const h = new Headers(res.headers); h.set('content-encoding', useBr ? 'br' : 'gzip'); h.set('vary', 'Accept-Encoding'); h.delete('content-length');
+    const h = new Headers(c.res.headers); h.set('content-encoding', useBr ? 'br' : 'gzip'); h.set('vary', 'Accept-Encoding'); h.delete('content-length');
     c.res = new Response(body as unknown as BodyInit, { status: res.status, headers: h });
   });
 
@@ -98,7 +106,16 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   const lastRun = (itemId: number) => db.prepare('SELECT * FROM scrape_runs WHERE item_id=? ORDER BY id DESC LIMIT 1').get(itemId) as any;
   const itemRow = (id: number) => db.prepare('SELECT * FROM items WHERE id=?').get(id) as any;
 
+  const ovCache = new Map<string, { ver: number; at: number; body: string }>();
   app.get('/api/overview', (c) => {
+    const key = c.req.query('range') ?? '30d', hit = ovCache.get(key);
+    if (hit && hit.ver === dataVersion() && Date.now() - hit.at < 60_000) return new Response(hit.body, { headers: { 'content-type': 'application/json; charset=UTF-8' } });
+    const res = overviewBody(c.req.query('range') ?? '30d');
+    ovCache.set(key, { ver: dataVersion(), at: Date.now(), body: res });
+    return new Response(res, { headers: { 'content-type': 'application/json; charset=UTF-8' } });
+  });
+  const overviewBody = (rangeArg: string): string => {
+    const c = { req: { query: (k: string) => (k === 'range' ? rangeArg : undefined) } };
     const range = c.req.query('range') ?? '30d';
     const since = sinceFor(range);
     const items = (db.prepare('SELECT * FROM items ORDER BY id').all() as any[]).map((it) => {
@@ -120,8 +137,8 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       drops: changes.filter((x) => x.delta < 0).length,
       rises: changes.filter((x) => x.delta > 0).length,
     };
-    return c.json({ range, items, changes, stats, scheduler: { ...schedulerState(db), mail: mailStatus(db, mailCfg) } });
-  });
+    return JSON.stringify({ range, items, changes, stats, scheduler: { ...schedulerState(db), mail: mailStatus(db, mailCfg) } });
+  };
 
   // --- machine-readable endpoints (the app itself never sends anything) ---
   app.get('/api/digest', (c) => {
@@ -206,7 +223,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const keys = ITEM_FIELDS.filter((k) => k in vm);
     const r = db.prepare(`INSERT INTO items (${keys.join(',')}, created_at) VALUES (${keys.map(() => '?').join(',')}, ?)`).run(...(keys.map((k) => vm[k]) as any), nowIso());
     const id = Number(r.lastInsertRowid);
-    queueScan(id); // baseline (opening snapshot) scan right away; photos follow in the background
+    bump(); queueScan(id); // baseline (opening snapshot) scan right away; photos follow in the background
     return c.json({ id, scanning: true }, 201);
   });
 
@@ -219,6 +236,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     if (!('m' in v)) return c.json({ error: v.error }, v.status);
     const vm = (v as any).m as Record<string, any>;
     const keys = ITEM_FIELDS.filter((k) => k in b || (k === 'category_path' && 'category_id' in b) || (k === 'radius_km' && 'location' in b));
+    bump();
     if (keys.length) db.prepare(`UPDATE items SET ${keys.map((k) => k + '=?').join(',')} WHERE id=?`).run(...(keys.map((k) => vm[k]) as any), id);
     const changed = SCOPE_FIELDS.some((k) => (old[k] ?? null) !== (vm[k] ?? null));
     let flagged = 0;
@@ -228,6 +246,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
 
   app.get('/api/categories', async (c) => {
     const t = await loadCategories(client, c.req.query('refresh') === '1');
+    c.header('cache-control', 'private, max-age=3600');
     return c.json({ ...t, caps: { year_prefixes: YEAR_PREFIXES } });
   });
 
@@ -268,6 +287,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
 
   app.delete('/api/items/:id', (c) => {
+    bump();
     db.prepare('DELETE FROM items WHERE id=?').run(Number(c.req.param('id')));
     return c.json({ ok: true });
   });
@@ -285,20 +305,67 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     });
   });
 
-  app.get('/api/items/:id/offers', (c) => {
-    const id = Number(c.req.param('id'));
-    const view = c.req.query('view') ?? 'pending';
+  const ORDER: Record<string, string> = {
+    new: 'oi.first_seen DESC, o.id DESC',
+    cheap: '(o.price IS NULL), o.price ASC, oi.first_seen DESC',
+    drop: '(chg IS NULL), chg ASC, oi.first_seen DESC', // biggest price drop first
+  };
+  /** Slim card rows (lists), optionally the deck variant with description snippet + all photo names. Paginated: limit/offset, total in x-total-count. */
+  const offerList = (id: number, q: (k: string) => string | undefined, deck = false) => {
+    const view = q('view') ?? 'pending';
     const where = view === 'removed' ? `oi.removed_at IS NOT NULL AND oi.status != 'rejected' AND oi.out_of_scope=0`
       : view === 'scope' ? `oi.out_of_scope=1 AND oi.status != 'rejected'`
       : `oi.status = ?` + (view === 'approved' ? ' AND oi.removed_at IS NULL' : '') + (view === 'rejected' ? '' : ' AND oi.out_of_scope=0');
-    const sql = `SELECT o.*, oi.status, oi.decided_at, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
+    const args: any[] = [id, ...(view === 'removed' || view === 'scope' ? [] : [view])];
+    const limit = Math.max(1, Math.min(500, Number(q('limit')) || 500)), offset = Math.max(0, Number(q('offset')) || 0);
+    const total = (db.prepare(`SELECT COUNT(*) c FROM offer_items oi WHERE oi.item_id=? AND ${where}`).get(...args) as any).c as number;
+    const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen,
+        ${deck ? 'substr(o.description,1,260) AS desc,' : ''}
+        oi.status, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
         (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) AS first_price,
-        (SELECT COUNT(*) FROM price_history WHERE offer_id=o.id) AS observations
+        CASE WHEN o.price IS NOT NULL AND (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) > 0
+             THEN (o.price - (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1)) * 1.0 / (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) END AS chg
       FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND ${where}
-      ORDER BY oi.first_seen DESC, o.id DESC LIMIT 500`;
-    const rows = (view === 'removed' || view === 'scope' ? db.prepare(sql).all(id) : db.prepare(sql).all(id, view)) as any[];
+      ORDER BY ${ORDER[q('sort') ?? 'new'] ?? ORDER.new} LIMIT ${limit} OFFSET ${offset}`;
+    const rows = db.prepare(sql).all(...args) as any[];
     const yc = supportsYear((itemRow(id) as any)?.category_path);
-    return c.json(rows.map((r) => { const o = offerRow(r); (o as any).year_cap = yc; delete (o as any).description; o.remote_photos = o.remote_photos.slice(0, 1); return o; }));
+    const maxPhotos = deck ? 40 : 5;
+    const list = rows.map((r) => {
+      const local: string[] = JSON.parse(r.photos_local || '[]'), remote: string[] = JSON.parse(r.photos_remote || '[]');
+      const { photos_local, photos_remote, ...rest } = r;
+      return { ...rest, photos: local.slice(0, maxPhotos), photo_total: Math.max(local.length, remote.length), remote_photos: remote.slice(0, deck ? maxPhotos : 1), year_cap: yc };
+    });
+    return { list, total };
+  };
+  app.get('/api/items/:id/offers', (c) => {
+    const { list, total } = offerList(Number(c.req.param('id')), (k) => c.req.query(k));
+    c.header('x-total-count', String(total)); c.header('access-control-expose-headers', 'x-total-count');
+    return c.json(list);
+  });
+  // deck: one request = item context + the page of cards the swipe deck needs
+  app.get('/api/items/:id/deck', (c) => {
+    const id = Number(c.req.param('id')); const it = itemRow(id); if (!it) return c.json({ error: 'not found' }, 404);
+    const { list, total } = offerList(id, (k) => c.req.query(k), true);
+    const med = itemSeries(db, id, Date.now() - 30 * 864e5).series.filter((p) => p.median != null).at(-1);
+    return c.json({ item: { id: it.id, name: it.name, category_path: it.category_path, year_cap: supportsYear(it.category_path) }, median: med?.median ?? null, total, offers: list });
+  });
+  // light summary for the Inbox landing: one request, no lists
+  app.get('/api/inbox', (c) => {
+    const rows = db.prepare(`SELECT i.id, i.name, COUNT(*) AS pending, MIN(oi.first_seen) AS oldest, MAX(oi.first_seen) AS newest FROM items i JOIN offer_items oi ON oi.item_id=i.id AND oi.status='pending' AND oi.out_of_scope=0 GROUP BY i.id ORDER BY pending DESC, i.name`).all() as any[];
+    const top = db.prepare(`SELECT o.id, o.photos_local, o.photos_remote, o.title FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.status='pending' AND oi.out_of_scope=0 ORDER BY oi.first_seen DESC LIMIT 3`);
+    const cats = rows.map((r) => ({ ...r, stack: (top.all(r.id) as any[]).map((t) => { const l = JSON.parse(t.photos_local || '[]'); const rm = JSON.parse(t.photos_remote || '[]'); return { id: t.id, photo: l[0] ?? null, remote: l[0] ? null : rm[0] ?? null }; }) }));
+    return c.json({ total: cats.reduce((a, x) => a + x.pending, 0), categories: cats });
+  });
+  // bulk shortcuts: preview which pending offers a quick filter would touch (the decision itself is a normal bulk decision)
+  app.get('/api/items/:id/bulk-preview', (c) => {
+    const id = Number(c.req.param('id')); const cond: string[] = []; const a: any[] = [id];
+    if (c.req.query('year_unknown') === '1') cond.push('o.year IS NULL');
+    if (c.req.query('price_lt')) { cond.push('o.price IS NOT NULL AND o.price < ?'); a.push(Number(c.req.query('price_lt'))); }
+    if (c.req.query('price_gt')) { cond.push('o.price IS NOT NULL AND o.price > ?'); a.push(Number(c.req.query('price_gt'))); }
+    if (c.req.query('no_price') === '1') cond.push('o.price IS NULL');
+    if (!cond.length) return c.json({ count: 0, ids: [] });
+    const ids = (db.prepare(`SELECT o.id FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.status='pending' AND oi.out_of_scope=0 AND (${cond.join(' OR ')})`).all(...a) as any[]).map((r) => r.id);
+    return c.json({ count: ids.length, ids: ids.slice(0, 2000) });
   });
 
   app.post('/api/items/:id/offers/:oid/decision', async (c) => {

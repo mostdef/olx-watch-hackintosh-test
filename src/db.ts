@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS offer_moves (
   mode TEXT NOT NULL, at TEXT NOT NULL, prev TEXT NOT NULL, undone_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_moves_offer ON offer_moves(offer_id, id);
+CREATE INDEX IF NOT EXISTS idx_oi_pending ON offer_items(status, out_of_scope, item_id);
 CREATE INDEX IF NOT EXISTS idx_oi_status ON offer_items(item_id, status);
 CREATE TABLE IF NOT EXISTS price_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

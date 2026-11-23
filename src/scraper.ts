@@ -5,6 +5,7 @@ import { OlxClient, BlockedError } from './olx/client.ts';
 import { parseListingPage, ParseError, type ParsedOffer } from './olx/parse.ts';
 import { buildSearchUrl, scopeReason } from './olx/search.ts';
 import { ingestObservation } from './core/ingest.ts';
+import { bump } from './core/version.ts';
 
 export interface ItemRow {
   id: number; name: string; query: string; category_path: string | null; search_url: string | null;

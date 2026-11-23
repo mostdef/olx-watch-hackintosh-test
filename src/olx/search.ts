@@ -62,6 +62,7 @@ export function parseSearchUrl(raw: string, resolve: (segments: string[]) => { p
   let u: URL;
   let r = raw.trim();
   if (/^(www\.)?olx\.pl\//i.test(r)) r = 'https://' + r;
+  if (!/^https?:\/\//i.test(r) && !r.startsWith('/')) throw new Error('That does not look like an OLX search URL');
   try { u = new URL(r, ORIGIN); } catch { throw new Error('That does not look like a URL'); }
   if (u.hostname !== 'www.olx.pl' && u.hostname !== 'olx.pl') throw new Error('Only olx.pl search URLs are supported');
   const segs = u.pathname.split('/').filter(Boolean);

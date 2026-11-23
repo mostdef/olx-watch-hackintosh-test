@@ -1,3 +1,4 @@
+import { PENDING_SQL } from './alerts.ts';
 import type { DB } from '../db.ts';
 
 export const BASE_URL = () => (process.env.BASE_URL ?? `http://localhost:${process.env.PORT ?? 4747}`).replace(/\/+$/, '');
@@ -46,7 +47,7 @@ export function buildDigest(db: DB, sinceIso: string, onlyItem?: number, untilIs
       SELECT s.offer_id, o.title, o.url, oi.status, s.observed_at AS at, s.prev AS "from", s.price AS "to"
       FROM seq s JOIN offers o ON o.id=s.offer_id JOIN offer_items oi ON oi.offer_id=s.offer_id AND oi.item_id=?
       WHERE oi.out_of_scope=0 AND oi.status!='rejected' AND s.prev IS NOT NULL AND s.price IS NOT NULL AND s.price!=s.prev AND s.observed_at > ? AND s.observed_at <= ? ORDER BY s.observed_at DESC`).all(it.id, sinceIso, until) as any[];
-    const pending = (db.prepare(`SELECT COUNT(*) c FROM offer_items WHERE item_id=? AND status='pending' AND removed_at IS NULL AND out_of_scope=0`).get(it.id) as any).c;
+    const pending = (db.prepare(`SELECT COUNT(*) c FROM offer_items oi WHERE oi.item_id=? AND ${PENDING_SQL}`).get(it.id) as any).c;
     return {
       id: it.id, name: it.name, app_url: `${base}/#/item/${it.id}`, pending_review: pending, new_offers, removed,
       price_changes: ch.map((c) => ({ ...c, pct: ((c.to - c.from) / c.from) * 100, app_url: `${base}/#/offer/${c.offer_id}` })),

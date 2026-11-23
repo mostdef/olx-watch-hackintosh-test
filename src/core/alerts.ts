@@ -32,7 +32,21 @@ export function planAlert(db: DB, itemId: number, o: { now: Date; cursor: string
   return { ...base, state: 'send' };
 }
 
-/** The Inbox number: pending offers awaiting review (not rejected, not out of scope). Also the home-screen badge. */
+/**
+ * THE pending rule (single definition; every count, list, badge and digest uses it):
+ *   pending = offer_items.status = 'pending' AND out_of_scope = 0
+ * - out-of-scope offers are NOT counted (they sit in the "Out of scope" tab until the owner approves or the scope changes back);
+ * - gone offers (removed_at set) ARE counted: they stay reviewable in the Pending tab until decided;
+ * - a moved offer counts once, in the item it now belongs to (the source link is replaced, not duplicated);
+ * - opening-snapshot offers count like any other pending offer.
+ */
+export const PENDING_SQL = `oi.status='pending' AND oi.out_of_scope=0`;
+/** The Inbox number = home-screen badge = dashboard tile. */
 export function pendingCount(db: DB): number {
-  return (db.prepare(`SELECT COUNT(*) c FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.status='pending' AND oi.out_of_scope=0`).get() as any).c;
+  return (db.prepare(`SELECT COUNT(*) c FROM offer_items oi WHERE ${PENDING_SQL}`).get() as any).c;
+}
+/** For the explanatory caption: what the number includes and what it deliberately leaves out. */
+export function pendingBreakdown(db: DB): { in_scope: number; out_of_scope: number; gone_in_scope: number } {
+  const r = db.prepare(`SELECT SUM(oi.out_of_scope=0) a, SUM(oi.out_of_scope=1) b, SUM(oi.out_of_scope=0 AND oi.removed_at IS NOT NULL) g FROM offer_items oi WHERE oi.status='pending'`).get() as any;
+  return { in_scope: r.a ?? 0, out_of_scope: r.b ?? 0, gone_in_scope: r.g ?? 0 };
 }

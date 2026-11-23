@@ -19,7 +19,7 @@ import { schedulerState } from './scheduler.ts';
 import { ensureThumb, THUMB_DIR } from './photos.ts';
 import { health, healthReport } from './health.ts';
 import { log } from './log.ts';
-import { pendingCount } from './core/alerts.ts';
+import { pendingCount, pendingBreakdown, PENDING_SQL } from './core/alerts.ts';
 import { dataVersion, bump } from './core/version.ts';
 // @ts-ignore shared plain-JS module (also used by the browser)
 import { normalizeSort } from '../public/sorts.js';
@@ -137,7 +137,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const changes = recentChanges(db, since == null ? null : new Date(since).toISOString(), 40);
     const stats = {
       items: items.length,
-      pending: pendingCount(db),
+      pending: pendingCount(db), pending_breakdown: pendingBreakdown(db),
       active_approved: items.reduce((a, i) => a + i.counts.active_approved, 0),
       drops: changes.filter((x) => x.delta < 0).length,
       rises: changes.filter((x) => x.delta > 0).length,
@@ -240,6 +240,16 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     catch (e) { if (e instanceof MoveError) return c.json({ error: e.message }, e.status as 404); throw e; }
   });
 
+  // Consistency check: every endpoint that shows a pending number, compared with a direct SQL count (rule: see PENDING_SQL in core/alerts.ts)
+  app.get('/api/counts-check', async (c) => {
+    const get = async (u: string) => (await app.request(u, { headers: { 'cache-control': 'no-cache' } })).json() as Promise<any>;
+    const sql = (db.prepare(`SELECT COUNT(*) c FROM offer_items WHERE status='pending' AND out_of_scope=0`).get() as any).c as number;
+    const [ov, badge, inbox, lite] = await Promise.all([get('/api/overview?range=30d'), get('/api/badge'), get('/api/inbox'), get('/api/items-lite')]);
+    const perItem = (db.prepare('SELECT id FROM items').all() as any[]).reduce((a, i) => a + counts(i.id).pending, 0);
+    const parts = { sql, overview_tile: ov.stats.pending, overview_items: ov.items.reduce((a: number, i: any) => a + i.counts.pending, 0), badge: badge.count, inbox: inbox.total, items_lite: lite.reduce((a: number, i: any) => a + i.pending, 0), per_item: perItem };
+    const br = pendingBreakdown(db);
+    return c.json({ consistent: Object.values(parts).every((v) => v === sql), pending: sql, parts, out_of_scope_not_counted: br.out_of_scope, gone_in_scope: br.gone_in_scope, rule: 'pending = status pending and in scope (out-of-scope offers are not counted; gone offers still are)' });
+  });
   // badge / inbox number: pending offers awaiting review (identical to the Inbox count)
   app.get('/api/badge', (c) => c.json({ count: pendingCount(db) }));
   app.get('/api/push/status', (c) => c.json(pushStatus(db, push.cfg)));

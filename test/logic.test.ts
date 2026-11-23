@@ -241,7 +241,7 @@ test('digest: new offers (excl. opening snapshot), price changes, removed, pendi
   assert.equal(it.new_offers[0].photo_remote_url, 'https://img/1.jpg');
   assert.deepEqual(it.price_changes.map((c) => [c.offer_id, c.from, c.to]), [['a', 100, 80]]);
   assert.deepEqual(it.removed.map((o) => o.id), ['b']);
-  assert.equal(it.pending_review, 1); // c
+  assert.equal(it.pending_review, 2); // c + the gone-but-undecided offer: one rule everywhere (PENDING_SQL in core/alerts.ts); gone offers count until decided
   assert.equal(d.totals.new_offers, 1);
   assert.equal(buildDigest(db, T(0)).items[0].new_offers.length, 1, 'opening snapshot offers are not "new"');
   assert.equal(buildDigest(db, T(20)).totals.price_changes, 0);

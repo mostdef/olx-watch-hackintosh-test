@@ -48,6 +48,7 @@ const queue = createQueue({
     el.className = st.failing ? 'bad' : ''; el.textContent = st.failing ? `⚠ ${st.pending} waiting for connection — tap to retry` : `⟳ ${st.pending} syncing`;
   },
 });
+let lastDecisionAt = 0; { const enq = queue.enqueue; queue.enqueue = (d) => { lastDecisionAt = Date.now(); return enq(d); }; }
 addEventListener('online', () => queue.retryNow()); document.addEventListener('visibilitychange', () => { if (!document.hidden) queue.resume(); });
 const bumpCounts = (c, fromTab, to) => {
   const dec = { pending: 'pending', approved: 'active_approved', rejected: 'rejected', removed: 'removed', scope: 'out_of_scope' }[fromTab]; if (dec && c[dec] > 0) c[dec]--;
@@ -59,7 +60,7 @@ const perfNote = (e) => { perfLog.push({ t: Date.now(), ...e }); if (perfLog.len
 async function api(path, opts = {}) {
   let r; const t0 = performance.now(); const { fresh, ...rest } = opts;
   const init = rest.body ? { method: 'POST', headers: { 'content-type': 'application/json' }, ...rest, body: JSON.stringify(rest.body) } : { ...rest };
-  if (fresh) init.cache = 'no-cache'; // bypass the service worker's stale-while-revalidate and the HTTP cache
+  if (fresh || (Date.now() - lastDecisionAt < 120000 && /^\/(overview|status)/.test(path))) init.cache = 'no-cache'; // bypass the service worker's stale-while-revalidate and the HTTP cache
   try { r = await fetch('/api' + path, init); }
   catch (e) { perfNote({ k: 'api', path, ms: Math.round(performance.now() - t0), err: 'offline' }); throw Object.assign(new Error('Can’t reach your Mac'), { offline: true }); }
   perfNote({ k: 'api', path: path.split('?')[0], ms: Math.round(performance.now() - t0), status: r.status, sw: !!navigator.serviceWorker?.controller });
@@ -250,10 +251,14 @@ async function refreshBadge() { try { setPending((await api('/badge')).count); }
 async function viewDashboard() {
   app.innerHTML = '<div class="stack"><div class="skeleton" style="height:90px"></div><div class="skeleton" style="height:320px"></div></div>';
   const load = async () => {
-    const o = await api('/overview?range=' + range);
+    // Queued decisions not yet on the server would make every count look stale: let them land first (short wait), then read fresh.
+    if (queue.state().pending) await queue.drained(2500).catch(() => {});
+    let o = await api('/overview?range=' + range, { fresh: !!queue.state().sent || queue.state().pending > 0 });
     setPending(o.stats.pending);
     const running = await refreshShell(o);
     render(o);
+    // the service worker answers instantly from cache (maybe stale): always follow up with the live numbers and redraw if they differ
+    api('/overview?range=' + range, { fresh: true }).then((n) => { if (!location.hash.match(/^#\/?$/)) return; const key = (x) => JSON.stringify([x.stats, x.items.map((i) => i.counts)]); if (key(n) !== key(o)) { o = n; setPending(n.stats.pending); render(n); } }).catch(() => {});
     if (running) poll = setTimeout(() => location.hash.match(/^#\/?$/) && load().catch(() => {}), 3000);
   };
   const render = (o) => {
@@ -270,7 +275,7 @@ async function viewDashboard() {
         <button class="btn primary" id="runall">⟳ Scan all now</button><button class="btn" id="add">＋ Track item</button></div></div>
       <div class="kpis">
         <div class="panel kpi"><div class="l">Tracked items</div><div class="v">${o.stats.items}</div><div class="s">${o.stats.active_approved} approved live offers</div></div>
-        <a class="panel kpi accent hover" href="#/inbox" style="color:inherit;text-decoration:none"><div class="l">Pending review</div><div class="v">${o.stats.pending}</div><div class="s">awaiting your decision →</div></a>
+        <a class="panel kpi accent hover" href="#/inbox" style="color:inherit;text-decoration:none"><div class="l">Pending review</div><div class="v">${o.stats.pending}</div><div class="s" title="Pending = waiting for your decision and inside the search scope. Out-of-scope offers are not counted.">${o.stats.pending_breakdown?.out_of_scope ? `${o.stats.pending_breakdown.out_of_scope} out of scope not counted →` : 'awaiting your decision →'}${queue.state().pending ? ` · ${queue.state().pending} syncing` : ''}</div></a>
         <div class="panel kpi"><div class="l">Price drops</div><div class="v" style="color:var(--mint)">${o.stats.drops}</div><div class="s">in selected range</div></div>
         <div class="panel kpi"><div class="l">Price rises</div><div class="v" style="color:var(--red)">${o.stats.rises}</div><div class="s">in selected range</div></div>
       </div>
@@ -586,7 +591,7 @@ async function resubscribe() { try { const st = await api('/push/status'); if (s
 
 async function viewSettings() {
   app.innerHTML = '<div class="skeleton" style="height:260px"></div>';
-  const [ps, status, badge, arch] = await Promise.all([pushState(), api('/status'), api('/badge'), api('/archive/status')]);
+  const [ps, status, badge, arch, cc] = await Promise.all([pushState(), api('/status'), api('/badge'), api('/archive/status'), api('/counts-check', { fresh: true }).catch(() => null)]);
   refreshShell();
   const msg = {
     'needs-install': ['warn', 'Not installed to the Home Screen', 'On iPhone, notifications and the icon badge only work for the installed app. Install it first (steps below), open it from the Home Screen icon, then come back here.'],
@@ -623,7 +628,8 @@ async function viewSettings() {
     const lines = [`app load: DOM ready ${nav ? Math.round(nav.domContentLoadedEventEnd) : '?'} ms · first paint ${paint['first-paint'] ?? '?'} ms · first content ${paint['first-contentful-paint'] ?? '?'} ms`,
       `service worker: ${navigator.serviceWorker?.controller ? 'controlling' : 'not controlling'} · cache entries ${swEntries} (${keys.length} caches)`,
       `API calls: ${api2.length} · median ${med(api2)} ms · slowest ${Math.max(0, ...api2.map((x) => x.ms))} ms · offline errors ${api2.filter((x) => x.err).length}`,
-      `screens: ${routes.slice(-6).map((r) => `${r.path.split('/').slice(0, 2).join('/')} ${r.ms} ms`).join(' · ') || '—'}`, `decision queue: ${queue.state().pending} waiting, ${queue.state().sent} synced this session`, '',
+      `screens: ${routes.slice(-6).map((r) => `${r.path.split('/').slice(0, 2).join('/')} ${r.ms} ms`).join(' · ') || '—'}`, `decision queue: ${queue.state().pending} waiting, ${queue.state().sent} synced this session`,
+      cc ? `counts: ${cc.consistent ? 'consistent: yes' : 'consistent: NO'} — ${cc.pending} pending (${Object.entries(cc.parts).map(([k, v]) => k + ' ' + v).join(', ')}); ${cc.out_of_scope_not_counted} out of scope not counted` : 'counts: check unavailable', '',
       ...api2.slice(-10).map((x) => `${x.path}  ${x.ms} ms${x.err ? ' (offline)' : ''}${x.status && x.status !== 200 ? ' HTTP ' + x.status : ''}`)];
     const el = $('#speed'); if (el) el.innerHTML = lines.map((l) => esc(l)).join('<br>');
     $('#speed-copy')?.addEventListener('click', () => { const t = `olx·watch speed report ${new Date().toISOString()}\n${navigator.userAgent}\n` + lines.join('\n'); (navigator.clipboard?.writeText(t) ?? Promise.reject()).then(() => toast('Copied'), () => toast('Copy not available — select the text instead', true)); });

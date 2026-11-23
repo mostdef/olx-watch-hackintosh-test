@@ -6,7 +6,8 @@ const SHELL = `olxw-shell-${VERSION}`, API = `olxw-api-${VERSION}`, IMG = 'olxw-
 const SHELL_FILES = ['/', '/app.js', '/queue.js', '/gesture.js', '/suggest.js', '/sorts.js', '/wizard.js', '/chart.js', '/deck.js', '/diag.html', '/style.css', '/manifest.webmanifest', '/offline.html', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 const IMG_MAX = 150, API_MAX = 40;
 // read-only GETs that may be answered stale-while-revalidate (instant); everything else goes to the network (cache only as an offline fallback)
-const API_SWR = /^\/api\/(overview|status|items-lite|inbox|badge)(\?|$)/;
+// counts must never be stale: only the heavy overview and status are SWR (the app follows up with a live read); inbox/badge/items-lite go to the network first
+const API_SWR = /^\/api\/(overview|status)(\?|$)/;
 const API_FALLBACK = /^\/api\/(overview|status|items(\/\d+)?(\/offers)?|offers\/[^/]+|categories|badge|inbox|items-lite|archive(\/status)?)(\?|$)/;
 const NEVER = /^\/api\/(digest|new|push|mail|diag|export|backup)/;
 

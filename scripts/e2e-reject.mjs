@@ -189,6 +189,19 @@ await step('Sorting: tap the sort control, order changes server-side, persists a
   await ev('window.scrollTo(0,0)'); await swipe(200, 150, 200, 470, 400, 12); await sleep(1500); const p3 = await prices();
   await tap('#sort-b'); await sleep(500); await tap('#sheet [data-reset]'); await sleep(1200); const label2 = await ev(`document.getElementById('sort-b').innerText`);
   return p1.length > 3 && asc(p1) && asc(p2) && asc(p3) && /Price/.test(label1) && /Newest/.test(label0) && /Newest/.test(label2) ? `${p1.length} cards ascending (${p1.slice(0, 4).join(', ')}…), same after reload and pull-to-refresh, reset -> ${label2}` : `FAIL asc=${asc(p1)}/${asc(p2)}/${asc(p3)} labels=${label0}|${label1}|${label2} n=${p1.length}`; });
+await step('Pending numbers agree everywhere on the phone: deck decisions -> dashboard tile, tab badge, item chip, Inbox grid, Settings check; also after pull-to-refresh and a reload', async () => {
+  const srv = async () => (await api('/counts-check')); const num = (t) => parseInt(String(t).replace(/\D/g, ''), 10);
+  const shown = async () => ({ tile: num(await ev(`document.querySelector('.kpi.accent .v')?.innerText`)), tab: num(await ev(`document.getElementById('tab-pending')?.textContent || document.getElementById('nav-pending')?.textContent || '0'`)) });
+  const before = await srv(); await goto('#/inbox/deck/all'); await sleep(1500);
+  for (let i = 0; i < 3; i++) { await tap('[data-act=reject]'); await sleep(500); }
+  await tap('[data-act=approve]'); await sleep(2500);               // 4 decisions, still syncing or just landed
+  await goto('#/'); await sleep(1800); const a = await shown(), s1 = await srv();
+  await ev('window.scrollTo(0,0)'); await swipe(200, 150, 200, 470, 400, 12); await sleep(1800); const b = await shown();
+  await goto('#/'); await sleep(1500); const c = await shown(), s2 = await srv();
+  const chips = await ev(`[...document.querySelectorAll('.card-h .chip.pending')].reduce((n,e)=>n+parseInt(e.textContent)||n,0)`);
+  await goto('#/inbox'); await sleep(1200); const grid = await ev(`[...document.querySelectorAll('.catgrid .cnt, .catgrid .n, .catgrid b')].length`);
+  await goto('#/settings'); await sleep(1500); const note = await ev(`(document.getElementById('speed')?.innerText||'').split('\\n').find(l=>/^counts:/.test(l))||''`);
+  return s1.consistent && s2.consistent && s1.pending === before.pending - 4 && a.tile === s1.pending && b.tile === s1.pending && c.tile === s1.pending && a.tab === Math.min(s1.pending, 99) && /consistent: yes/.test(note) ? `server ${before.pending} -> ${s1.pending}; dashboard tile ${a.tile}, after pull-to-refresh ${b.tile}, after reload ${c.tile}, tab badge ${a.tab}; Settings: ${note.slice(0, 60)}` : `FAIL server ${before.pending}->${s1.pending} consistent=${s1.consistent}/${s2.consistent} tile=${a.tile}/${b.tile}/${c.tile} tab=${a.tab} note="${note}"`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

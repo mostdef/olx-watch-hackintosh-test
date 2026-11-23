@@ -1,0 +1,26 @@
+{
+  "name": "olx-watch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local OLX.PL price archiver and dashboard",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --import tsx src/server.ts",
+    "dev": "node --disable-warning=ExperimentalWarning --import tsx --watch src/server.ts",
+    "scrape": "node --disable-warning=ExperimentalWarning --import tsx src/cli.ts scrape",
+    "seed": "node --disable-warning=ExperimentalWarning --import tsx src/cli.ts seed",
+    "seed:demo": "node --disable-warning=ExperimentalWarning --import tsx src/cli.ts demo",
+    "test": "node --disable-warning=ExperimentalWarning --import tsx --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.7",
+    "hono": "^4.6.14"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

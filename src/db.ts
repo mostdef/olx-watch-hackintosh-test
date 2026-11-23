@@ -1,0 +1,105 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+
+export type DB = DatabaseSync;
+
+export const DATA_DIR = resolve(process.env.OLX_WATCH_DATA ?? 'data');
+export const DB_PATH = resolve(process.env.OLX_WATCH_DB ?? `${DATA_DIR}/olx-watch.db`);
+export const PHOTO_DIR = resolve(process.env.OLX_WATCH_PHOTOS ?? `${DATA_DIR}/photos`);
+export const CACHE_DIR = resolve(process.env.OLX_WATCH_CACHE ?? `${DATA_DIR}/cache`);
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  query TEXT NOT NULL,
+  category_path TEXT,
+  search_url TEXT,
+  price_min REAL,
+  price_max REAL,
+  extra_params TEXT,
+  require_terms TEXT,
+  exclude_terms TEXT,
+  max_pages INTEGER NOT NULL DEFAULT 4,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  last_run_at TEXT
+);
+CREATE TABLE IF NOT EXISTS offers (
+  id TEXT PRIMARY KEY,               -- OLX ad id
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  price REAL,                        -- latest observed
+  currency TEXT,
+  negotiable INTEGER NOT NULL DEFAULT 0,
+  price_label TEXT,
+  location TEXT,
+  seller_type TEXT,
+  seller_name TEXT,
+  params TEXT NOT NULL DEFAULT '{}',
+  photos_remote TEXT NOT NULL DEFAULT '[]',
+  photos_local TEXT NOT NULL DEFAULT '[]',
+  olx_created_at TEXT,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL
+);
+-- an offer can be found by several tracked items; approval is decided per item
+CREATE TABLE IF NOT EXISTS offer_items (
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  offer_id TEXT NOT NULL REFERENCES offers(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+  decided_at TEXT,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  removed_at TEXT,                   -- set when no longer found in a complete search run
+  PRIMARY KEY (item_id, offer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_oi_status ON offer_items(item_id, status);
+CREATE TABLE IF NOT EXISTS price_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  offer_id TEXT NOT NULL REFERENCES offers(id) ON DELETE CASCADE,
+  observed_at TEXT NOT NULL,
+  price REAL,
+  currency TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ph_offer ON price_history(offer_id, observed_at);
+CREATE TABLE IF NOT EXISTS scrape_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  status TEXT NOT NULL DEFAULT 'running',  -- running | ok | partial | blocked | error
+  pages INTEGER NOT NULL DEFAULT 0,
+  found INTEGER NOT NULL DEFAULT 0,
+  new_offers INTEGER NOT NULL DEFAULT 0,
+  price_changes INTEGER NOT NULL DEFAULT 0,
+  removed INTEGER NOT NULL DEFAULT 0,
+  message TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_item ON scrape_runs(item_id, started_at);
+`;
+
+export function openDb(path = DB_PATH): DB {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  db.exec(SCHEMA);
+  return db;
+}
+
+export const nowIso = () => new Date().toISOString();
+
+/** Run fn inside a transaction. */
+export function tx<T>(db: DB, fn: () => T): T {
+  db.exec('BEGIN');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}

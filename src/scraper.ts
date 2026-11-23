@@ -1,0 +1,111 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { DB, PHOTO_DIR, nowIso } from './db.ts';
+import { OlxClient, BlockedError } from './olx/client.ts';
+import { parseListingPage, ParseError, type ParsedOffer } from './olx/parse.ts';
+import { buildSearchUrl, matchesFilter } from './olx/search.ts';
+import { ingestObservation } from './core/ingest.ts';
+
+export interface ItemRow {
+  id: number; name: string; query: string; category_path: string | null; search_url: string | null;
+  price_min: number | null; price_max: number | null; extra_params: string | null;
+  require_terms: string | null; exclude_terms: string | null; max_pages: number; enabled: number;
+}
+
+export interface RunSummary { itemId: number; status: 'ok' | 'partial' | 'blocked' | 'error'; pages: number; found: number; newOffers: number; priceChanges: number; removed: number; message: string | null }
+
+const running = new Set<number>();
+export const isRunning = (id: number) => running.has(id);
+
+export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts: { photos?: boolean } = {}): Promise<RunSummary> {
+  const item = db.prepare('SELECT * FROM items WHERE id=?').get(itemId) as ItemRow | undefined;
+  if (!item) throw new Error('no such item');
+  if (running.has(itemId)) throw new Error('already running');
+  running.add(itemId);
+  const startedAt = nowIso();
+  const runId = Number(db.prepare('INSERT INTO scrape_runs (item_id, started_at) VALUES (?,?)').run(itemId, startedAt).lastInsertRowid);
+  const sum: RunSummary = { itemId, status: 'ok', pages: 0, found: 0, newOffers: 0, priceChanges: 0, removed: 0, message: null };
+  try {
+    const collected = new Map<string, ParsedOffer>();
+    let complete = true;
+    let totalPages = 1;
+    try {
+      for (let p = 0; p < Math.min(item.max_pages, totalPages || 1); p++) {
+        const url = buildSearchUrl(item, p);
+        const { html } = await client.getHtml(url);
+        const page = parseListingPage(html);
+        sum.pages++;
+        totalPages = page.totalPages;
+        for (const o of page.offers) collected.set(o.id, o);
+        if (!page.offers.length) break;
+      }
+      if (totalPages > item.max_pages) {
+        complete = false; // result set larger than our page cap: cannot tell removed from "beyond page cap"
+        sum.message = `Fetched ${item.max_pages} of ${totalPages} result pages (max_pages cap) — removal detection skipped. Tighten the search or raise max pages.`;
+        sum.status = 'partial';
+      }
+    } catch (e) {
+      if (!sum.pages) throw e;
+      complete = false;
+      sum.status = e instanceof BlockedError ? 'blocked' : 'partial';
+      sum.message = `Stopped after ${sum.pages} page(s): ${(e as Error).message}`;
+    }
+    const offers = [...collected.values()].filter((o) => matchesFilter({ require: item.require_terms, exclude: item.exclude_terms }, o.title, o.description));
+    sum.found = offers.length;
+    const at = startedAt; // one timestamp per pass so removal detection is exact
+    const r = ingestObservation(db, itemId, offers, at, complete);
+    sum.newOffers = r.newOffers.length;
+    sum.priceChanges = r.priceChanges.length;
+    sum.removed = r.removed.length;
+    db.prepare('UPDATE items SET last_run_at=? WHERE id=?').run(startedAt, itemId);
+    if (opts.photos !== false) await downloadPhotos(db, client, r.newGlobal).catch((e) => { sum.message = (sum.message ? sum.message + ' | ' : '') + 'photos: ' + (e as Error).message; });
+  } catch (e) {
+    sum.status = e instanceof BlockedError ? 'blocked' : 'error';
+    sum.message = e instanceof ParseError ? `OLX page layout changed? ${e.message}` : (e as Error).message;
+  } finally {
+    running.delete(itemId);
+    db.prepare('UPDATE scrape_runs SET finished_at=?, status=?, pages=?, found=?, new_offers=?, price_changes=?, removed=?, message=? WHERE id=?')
+      .run(nowIso(), sum.status, sum.pages, sum.found, sum.newOffers, sum.priceChanges, sum.removed, sum.message, runId);
+  }
+  return sum;
+}
+
+const MAX_PHOTOS = 12;
+
+export async function downloadPhotos(db: DB, client: OlxClient, offerIds: string[]) {
+  const get = db.prepare('SELECT photos_remote FROM offers WHERE id=?');
+  const set = db.prepare('UPDATE offers SET photos_local=? WHERE id=?');
+  for (const id of offerIds) {
+    const remote: string[] = JSON.parse((get.get(id) as any).photos_remote).slice(0, MAX_PHOTOS);
+    const local: string[] = [];
+    mkdirSync(`${PHOTO_DIR}/${id}`, { recursive: true });
+    for (let i = 0; i < remote.length; i++) {
+      try {
+        const { data, type } = await client.getBinary(remote[i]);
+        const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
+        writeFileSync(`${PHOTO_DIR}/${id}/${i}.${ext}`, data);
+        local.push(`${id}/${i}.${ext}`);
+      } catch (e) {
+        if (e instanceof BlockedError) { set.run(JSON.stringify(local), id); throw e; }
+      }
+    }
+    set.run(JSON.stringify(local), id);
+  }
+}
+
+/** Fetch photos for offers whose download was interrupted. */
+export async function backfillPhotos(db: DB, client: OlxClient, limit = 20) {
+  const rows = db.prepare(`SELECT id FROM offers WHERE photos_local='[]' AND photos_remote!='[]' ORDER BY first_seen DESC LIMIT ?`).all(limit) as { id: string }[];
+  await downloadPhotos(db, client, rows.map((r) => r.id));
+}
+
+export async function scrapeAll(db: DB, client: OlxClient): Promise<RunSummary[]> {
+  const items = db.prepare('SELECT id FROM items WHERE enabled=1 ORDER BY id').all() as { id: number }[];
+  const out: RunSummary[] = [];
+  for (const it of items) {
+    if (running.has(it.id)) continue;
+    const s = await scrapeItem(db, client, it.id);
+    out.push(s);
+    if (s.status === 'blocked') break; // do not keep hammering a server that said no
+  }
+  return out;
+}

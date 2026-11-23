@@ -20,6 +20,7 @@ import { ensureThumb, THUMB_DIR } from './photos.ts';
 import { health, healthReport } from './health.ts';
 import { log } from './log.ts';
 import { pendingCount } from './core/alerts.ts';
+import { moveOffer, undoMove, moveTargets, MoveError } from './core/moves.ts';
 import { getPushConfig, pushStatus, saveSubscription, removeSubscription, sendTestPush, validateSubscription, type PushDeps } from './push/service.ts';
 import { getMailConfig, type MailConfig } from './mail/config.ts';
 import { mailStatus } from './mail/service.ts';
@@ -133,6 +134,21 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   app.get('/api/diag/payload', (c) => {
     const kb = Math.max(1, Math.min(2048, Number(c.req.query('kb')) || 5));
     return new Response(randomBytes(kb * 1024), { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-encoding': 'identity' } });
+  });
+
+  // ---- move an offer to a sibling item (+ undo) ----
+  app.get('/api/items/:id/move-targets', (c) => c.json(moveTargets(db, Number(c.req.param('id')))));
+  app.post('/api/items/:id/offers/:oid/move', async (c) => {
+    const b = await c.req.json().catch(() => ({}));
+    try {
+      const r = moveOffer(db, { from: Number(c.req.param('id')), to: Number(b.to_item), offerId: c.req.param('oid'), mode: b.mode ?? 'keep' });
+      const to = itemRow(Number(b.to_item));
+      return c.json({ ok: true, move_id: r.id, status: r.status, to_item: to.id, to_name: to.name });
+    } catch (e) { if (e instanceof MoveError) return c.json({ error: e.message }, e.status as 400); throw e; }
+  });
+  app.post('/api/moves/:id/undo', (c) => {
+    try { return c.json({ ok: true, ...undoMove(db, Number(c.req.param('id'))) }); }
+    catch (e) { if (e instanceof MoveError) return c.json({ error: e.message }, e.status as 404); throw e; }
   });
 
   // badge / inbox number: pending offers awaiting review (identical to the Inbox count)
@@ -261,7 +277,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const where = view === 'removed' ? `oi.removed_at IS NOT NULL AND oi.status != 'rejected' AND oi.out_of_scope=0`
       : view === 'scope' ? `oi.out_of_scope=1 AND oi.status != 'rejected'`
       : `oi.status = ?` + (view === 'approved' ? ' AND oi.removed_at IS NULL' : '') + (view === 'rejected' ? '' : ' AND oi.out_of_scope=0');
-    const sql = `SELECT o.*, oi.status, oi.decided_at, oi.removed_at, oi.out_of_scope, oi.first_seen AS item_first_seen,
+    const sql = `SELECT o.*, oi.status, oi.decided_at, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
         (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) AS first_price,
         (SELECT COUNT(*) FROM price_history WHERE offer_id=o.id) AS observations
       FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND ${where}
@@ -292,9 +308,10 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     if (!row) return c.json({ error: 'not found' }, 404);
     const history = db.prepare('SELECT observed_at AS t, price, currency FROM price_history WHERE offer_id=? ORDER BY observed_at').all(row.id);
     const baselines = (db.prepare('SELECT DISTINCT i.baseline_at b FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=? AND i.baseline_at IS NOT NULL').all(row.id) as any[]).map((r) => r.b);
-    const links = db.prepare(`SELECT oi.item_id, i.name AS item_name, oi.status, oi.decided_at, oi.first_seen, oi.last_seen, oi.removed_at
+    const links = db.prepare(`SELECT oi.item_id, i.name AS item_name, oi.status, oi.decided_at, oi.first_seen, oi.last_seen, oi.removed_at, oi.out_of_scope, oi.moved_from
       FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=?`).all(row.id);
-    return c.json({ offer: offerRow(row), history, links, baselines });
+    const moves = db.prepare(`SELECT m.id, m.at, m.mode, m.undone_at, m.from_item, m.to_item, fi.name AS from_name, ti.name AS to_name FROM offer_moves m LEFT JOIN items fi ON fi.id=m.from_item LEFT JOIN items ti ON ti.id=m.to_item WHERE m.offer_id=? ORDER BY m.id DESC`).all(row.id);
+    return c.json({ offer: offerRow(row), history, links, baselines, moves });
   });
 
   let bg: Promise<unknown> | null = null;

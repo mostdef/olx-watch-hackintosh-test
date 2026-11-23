@@ -26,6 +26,9 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
   const insLink = db.prepare('INSERT INTO offer_items (item_id,offer_id,status,first_seen,last_seen) VALUES (?,?,?,?,?)');
   const updLink = db.prepare('UPDATE offer_items SET last_seen=?, removed_at=NULL, out_of_scope=0 WHERE item_id=? AND offer_id=?');
   const insPrice = db.prepare('INSERT INTO price_history (offer_id,observed_at,price,currency) VALUES (?,?,?,?)');
+  const isBlocked = db.prepare('SELECT 1 FROM offer_blocks WHERE item_id=? AND offer_id=?');
+  // an offer moved away from this item: its link elsewhere keeps being refreshed by this item's search, but no link is (re)created here
+  const follow = db.prepare('UPDATE offer_items SET last_seen=?, removed_at=NULL WHERE offer_id=? AND moved_from=?');
 
   tx(db, () => {
     // the first pass that actually stores offers is the item's opening snapshot
@@ -41,6 +44,7 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
         if (prev.price !== o.price) res.priceChanges.push({ offerId: o.id, from: prev.price, to: o.price });
       }
       insPrice.run(o.id, at, o.price, o.currency);
+      if (isBlocked.get(itemId, o.id)) { follow.run(at, o.id, itemId); continue; }
       const link = getLink.get(itemId, o.id) as { status: string; removed_at: string | null } | undefined;
       if (!link) {
         insLink.run(itemId, o.id, 'pending', at, at);
@@ -53,7 +57,7 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
     if (complete) {
       const scopeAt = (db.prepare('SELECT scope_changed_at s FROM items WHERE id=?').get(itemId) as any)?.s as string | null;
       const missing = db
-        .prepare(`SELECT offer_id, last_seen, status, decided_at FROM offer_items WHERE item_id=? AND removed_at IS NULL AND out_of_scope=0 AND last_seen < ?`)
+        .prepare(`SELECT offer_id, last_seen, status, decided_at FROM offer_items WHERE item_id=? AND removed_at IS NULL AND out_of_scope=0 AND moved_from IS NULL AND last_seen < ?`)
         .all(itemId, at) as { offer_id: string; last_seen: string; status: string; decided_at: string | null }[];
       const gone = db.prepare('UPDATE offer_items SET removed_at=? WHERE item_id=? AND offer_id=?');
       const oos = db.prepare('UPDATE offer_items SET out_of_scope=1 WHERE item_id=? AND offer_id=?');
@@ -63,6 +67,10 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
         if (scopeAt && m.last_seen < scopeAt && !reapproved) { oos.run(itemId, m.offer_id); res.outOfScope.push(m.offer_id); }
         else { gone.run(at, itemId, m.offer_id); res.removed.push(m.offer_id); }
       }
+      // moved offers follow their origin item's search: gone from it => gone
+      const orphaned = db.prepare(`SELECT oi.item_id, oi.offer_id FROM offer_blocks b JOIN offer_items oi ON oi.offer_id=b.offer_id AND oi.moved_from=b.item_id
+        WHERE b.item_id=? AND oi.removed_at IS NULL AND oi.last_seen < ?`).all(itemId, at) as { item_id: number; offer_id: string }[];
+      for (const x of orphaned) gone.run(at, x.item_id, x.offer_id);
     }
   });
   return res;

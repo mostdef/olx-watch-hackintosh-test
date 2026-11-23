@@ -39,7 +39,7 @@ export function buildDigest(db: DB, sinceIso: string, onlyItem?: number, untilIs
     const cols = `o.id,o.title,o.price,o.currency,o.location,o.url,o.photos_local,o.photos_remote,oi.status,oi.first_seen`;
     // new = first seen by this item after `since`, excluding the opening snapshot (baseline) pass
     const new_offers = offerRows(base, db, `SELECT ${cols} FROM offer_items oi JOIN offers o ON o.id=oi.offer_id JOIN items i ON i.id=oi.item_id
-       WHERE oi.item_id=? AND oi.out_of_scope=0 AND oi.first_seen > ? AND oi.first_seen <= ? AND oi.status!='rejected' AND (i.baseline_at IS NULL OR oi.first_seen > i.baseline_at) ORDER BY oi.first_seen DESC`, it.id, sinceIso, until);
+       WHERE oi.item_id=? AND oi.out_of_scope=0 AND oi.moved_from IS NULL AND oi.first_seen > ? AND oi.first_seen <= ? AND oi.status!='rejected' AND (i.baseline_at IS NULL OR oi.first_seen > i.baseline_at) ORDER BY oi.first_seen DESC`, it.id, sinceIso, until);
     const removed = offerRows(base, db, `SELECT ${cols} FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.out_of_scope=0 AND oi.removed_at > ? AND oi.removed_at <= ? AND oi.status!='rejected' ORDER BY oi.removed_at DESC`, it.id, sinceIso, until);
     const ch = db.prepare(`
       WITH seq AS (SELECT offer_id, observed_at, price, LAG(price) OVER (PARTITION BY offer_id ORDER BY observed_at) AS prev FROM price_history)

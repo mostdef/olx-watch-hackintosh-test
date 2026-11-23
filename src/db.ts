@@ -68,8 +68,17 @@ CREATE TABLE IF NOT EXISTS offer_items (
   last_seen TEXT NOT NULL,
   removed_at TEXT,                   -- set when no longer found in a complete search run
   out_of_scope INTEGER NOT NULL DEFAULT 0, -- kept, but no longer matches the item's (edited) search scope
+  moved_from INTEGER,                -- origin item whose search finds this offer, when the owner moved it here
   PRIMARY KEY (item_id, offer_id)
 );
+-- (item, offer) pairs the owner moved away: that item's search must never re-create the link
+CREATE TABLE IF NOT EXISTS offer_blocks (item_id INTEGER NOT NULL, offer_id TEXT NOT NULL, PRIMARY KEY (item_id, offer_id));
+CREATE TABLE IF NOT EXISTS offer_moves (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  offer_id TEXT NOT NULL, from_item INTEGER NOT NULL, to_item INTEGER NOT NULL,
+  mode TEXT NOT NULL, at TEXT NOT NULL, prev TEXT NOT NULL, undone_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_moves_offer ON offer_moves(offer_id, id);
 CREATE INDEX IF NOT EXISTS idx_oi_status ON offer_items(item_id, status);
 CREATE TABLE IF NOT EXISTS price_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -174,6 +183,7 @@ function migrate(db: DB) {
     }
   }
   const lcols = (db.prepare('PRAGMA table_info(offer_items)').all() as { name: string }[]).map((c) => c.name);
+  if (!lcols.includes('moved_from')) db.exec('ALTER TABLE offer_items ADD COLUMN moved_from INTEGER');
   if (!lcols.includes('out_of_scope')) db.exec('ALTER TABLE offer_items ADD COLUMN out_of_scope INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('muted')) db.exec('ALTER TABLE items ADD COLUMN muted INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('baseline_at')) {

@@ -22,6 +22,8 @@
     "icons": "node scripts/make-icons.mjs",
     "push:keys": "node scripts/gen-vapid.mjs",
     "pwa:check": "node scripts/pwa-check.mjs",
+    "e2e": "node scripts/e2e-reject.mjs",
+    "perf:profile": "node scripts/perf-profile.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -1,4 +1,5 @@
 import { lineChart, boxPlot } from './chart.js';
+import { createQueue } from './queue.js';
 const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
 
 window.__olxw = 1; // tells the inline loader that the app script is running
@@ -27,6 +28,27 @@ const store = {
   set(k, v) { try { localStorage.setItem('olxw.' + k, v); } catch {} },
 };
 let range = store.get('range', '30d');
+
+/* ---- decisions: instant in the UI, posted in the background in order (persisted, retried, never lost) ---- */
+const queue = createQueue({
+  storage: (() => { try { localStorage.setItem('olxw.t', '1'); return localStorage; } catch { const m = {}; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => { m[k] = v; } }; } })(),
+  post: async (d) => {
+    const r = await fetch(`/api/items/${d.itemId}/offers/${d.oid}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: d.status }) });
+    if (r.status === 404 || r.status === 400) throw Object.assign(new Error('offer no longer in this item'), { final: true });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+  },
+  onChange: (st) => {
+    let el = document.getElementById('syncpill');
+    if (!st.pending) { el?.remove(); if (st.sent) refreshBadge(); return; }
+    if (!el) { el = document.createElement('button'); el.id = 'syncpill'; el.type = 'button'; el.onclick = () => queue.retryNow(); document.body.append(el); }
+    el.className = st.failing ? 'bad' : ''; el.textContent = st.failing ? `⚠ ${st.pending} waiting for connection — tap to retry` : `⟳ ${st.pending} syncing`;
+  },
+});
+addEventListener('online', () => queue.retryNow()); document.addEventListener('visibilitychange', () => { if (!document.hidden) queue.resume(); });
+const bumpCounts = (c, fromTab, to) => {
+  const dec = { pending: 'pending', approved: 'active_approved', rejected: 'rejected', removed: 'removed', scope: 'out_of_scope' }[fromTab]; if (dec && c[dec] > 0) c[dec]--;
+  if (to === 'approved') c.active_approved++; else if (to === 'pending') c.pending++; else if (to === 'rejected') c.rejected++;
+};
 
 async function api(path, opts) {
   let r;
@@ -103,7 +125,9 @@ function mailBit(m) {
   if (m.last?.status === 'failed') return ` · <span style="color:var(--red)" title="${esc(m.last.error || '')}">✉ last ${m.last.kind} FAILED</span>`;
   return m.last_sent ? ` · ✉ ${m.last_sent.kind} sent ${ago(m.last_sent.sent_at)}` : ' · ✉ ready';
 }
+let lastPending = 0;
 function setPending(n) {
+  lastPending = n;
   for (const id of ['#nav-pending', '#tab-pending']) { const p = $(id); if (p) { p.hidden = !n; p.textContent = n > 99 ? '99+' : n; } }
   try { if (n > 0) navigator.setAppBadge?.(n); else navigator.clearAppBadge?.(); } catch { /* Badging API is optional */ }
 }
@@ -214,7 +238,7 @@ async function viewItem(id, tab) {
       ${ctxHtml(it.name, tabLabel, tabCount)}
       <div class="tabs" id="tabs">${[['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])].map(([k, l, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}<span class="c">${n}</span></button>`).join('')}
         <div class="grow"></div>${tab === 'pending' && offers.length > 1 ? '<button class="btn sm no" id="rejall" style="align-self:center">Reject all pending</button>' : ''}</div>
-      <div class="offers" id="offers">${offers.length ? offers.slice(0, shown).map((o, i) => offerCard(o, tab, i)).join('') + moreBtn(offers.length - shown) : `<div class="empty-state" style="grid-column:1/-1">${{ pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' }[tab]}</div>`}</div>
+      <div class="offers" id="offers">${listHtml(offers, tab, shown)}</div>
       <div class="panel"><div class="card-h"><h2>Recent scans</h2></div><table class="t"><tr><th>When</th><th>Status</th><th class="r">Pages</th><th class="r">Found</th><th class="r">New</th><th class="r">Price Δ</th><th class="r">Gone</th></tr>${d.runs.map((r) => `<tr><td>${ago(r.started_at)}</td><td><span class="tag ${r.status === 'ok' ? 'approved' : r.status === 'running' ? 'pending' : 'gone'}">${r.status}</span></td><td class="r mono">${r.pages}</td><td class="r mono">${r.found}</td><td class="r mono">${r.new_offers}</td><td class="r mono">${r.price_changes}</td><td class="r mono">${r.removed}</td></tr>`).join('') || '<tr><td colspan=7 class="muted">Never scanned.</td></tr>'}</table></div>
     </div>`;
     const series = [];
@@ -232,12 +256,24 @@ async function viewItem(id, tab) {
     $('#scan').onclick = async () => { try { await api(`/items/${id}/scrape`, { method: 'POST', body: {} }); toast('Scan started'); } catch (er) { toast(er.message, true); } load(); };
     $('#edit').onclick = () => { location.hash = `#/item/${id}/edit`; };
     $('#rejall')?.addEventListener('click', async () => { if (!confirm(`Reject all ${offers.length} pending offers for ${it.name}? You can restore them from the Rejected tab.`)) return; await api(`/items/${id}/decisions`, { method: 'POST', body: { ids: offers.map((o) => o.id), status: 'rejected' } }); toast('Rejected ' + offers.length); load(); });
+    const redrawList = (d2, offers2) => {   // only the list, tab counts and context bar: no chart re-render, no refetch
+      const c2 = d2.counts, defs = [['pending', 'Pending', c2.pending], ['approved', 'Approved', c2.active_approved], ['rejected', 'Rejected', c2.rejected], ['removed', 'Gone', c2.removed], ...(c2.out_of_scope ? [['scope', 'Out of scope', c2.out_of_scope]] : [])];
+      $('#tabs').querySelectorAll('[data-t]').forEach((bt) => { const df = defs.find((x) => x[0] === bt.dataset.t); if (df) bt.querySelector('.c').textContent = df[2]; });
+      const cur = defs.find((x) => x[0] === tab) || [0, tab, offers2.length]; setCtx(it.name, cur[1], cur[2]);
+      $('#offers').innerHTML = listHtml(offers2, tab, shown);
+    };
     $('#ctx-b').onclick = () => openJump({ currentId: id, tab, tabs: tabsDef, onItem: (i) => { location.hash = `#/item/${i}/${tab}`; }, onTab: (t) => { store.set('tab', t); history.replaceState(null, '', `#/item/${id}/${t}`); viewRoute(); } });
     $('#offers').onclick = (e) => {
       if (e.target.closest('[data-more]')) { shown += PAGE; render(d, offers); return; }
       const mvb = e.target.closest('[data-move]');
       if (mvb) { const o = offers.find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: id, itemName: it.name, offer: o, onDone: () => load() }); return; }
-      decisionClick(e, id, load);
+      const b = e.target.closest('[data-d]'); if (!b) return;
+      const card = b.closest('[data-oid]'), oid = card.dataset.oid, to = b.dataset.d;
+      queue.enqueue({ itemId: id, oid, status: to });                 // instant: no waiting for the network
+      card.classList.add('leaving'); offers.splice(offers.findIndex((x) => x.id === oid), 1); bumpCounts(d.counts, tab, to);
+      setPending(Math.max(0, lastPending - (tab === 'pending' ? 1 : 0) + (to === 'pending' && tab !== 'pending' ? 1 : 0)));
+      toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[to]);
+      setTimeout(() => redrawList(d, offers), 200);
     };
   };
   await load();
@@ -256,19 +292,9 @@ function offerCard(o, tab, i = 0, itemId) {
       <div class="act">${btn[tab]}${mv}</div></div></article>`;
 }
 
-async function decisionClick(e, itemId, reload) {
-  const b = e.target.closest('[data-d]'); if (!b) return;
-  const card = b.closest('[data-oid]');
-  b.disabled = true;
-  try {
-    await api(`/items/${itemId}/offers/${card.dataset.oid}/decision`, { method: 'POST', body: { status: b.dataset.d } });
-    card.classList.add('leaving');
-    setTimeout(() => reload(), 260);
-    toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
-    refreshBadge();
-  } catch (er) { toast(er.message, true); b.disabled = false; }
-}
 
+const EMPTY = { pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' };
+const listHtml = (offers, tab, shown) => (offers.length ? offers.slice(0, shown).map((o, i) => offerCard(o, tab, i)).join('') + moreBtn(offers.length - shown) : `<div class="empty-state" style="grid-column:1/-1">${EMPTY[tab]}</div>`);
 const moreBtn = (left) => (left > 0 ? `<div style="grid-column:1/-1;text-align:center"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more <span class="muted">(${left} left)</span></button></div>` : '');
 
 /* ---------- inbox (all pending) ---------- */
@@ -290,15 +316,12 @@ async function viewInbox() {
       const mvb = e.target.closest('[data-move]');
       if (mvb) { const o = entry[1].find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: entry[0].id, itemName: entry[0].name, offer: o, onDone: async () => { const y = scrollY; await viewInbox(); scrollTo(0, y); } }); return; }
       const b = e.target.closest('[data-d]'); if (!b) return;
-      const card = b.closest('[data-oid]'); b.disabled = true;
-      try {
-        await api(`/items/${g.dataset.item}/offers/${card.dataset.oid}/decision`, { method: 'POST', body: { status: b.dataset.d } });
-        card.classList.add('leaving');
-        entry[1] = entry[1].filter((x) => x.id !== card.dataset.oid);
-        setTimeout(draw, 260);   // re-render only what is still visible (no refetch, no scroll reset of the data)
-        setPending(lists.reduce((a, l) => a + l[1].length, 0));
-        toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
-      } catch (er) { toast(er.message, true); b.disabled = false; }
+      const card = b.closest('[data-oid]');
+      queue.enqueue({ itemId: +g.dataset.item, oid: card.dataset.oid, status: b.dataset.d });   // instant, background sync
+      card.classList.add('leaving'); entry[1] = entry[1].filter((x) => x.id !== card.dataset.oid);
+      setPending(lists.reduce((a, l) => a + l[1].length, 0));
+      toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
+      setTimeout(draw, 180);
     });
     // sticky context bar follows the section at the top of the screen
     const ctx = $('#ctx'); if (ctx) {
@@ -335,7 +358,7 @@ async function viewOffer(id) {
         <dl class="facts" style="margin-top:14px"><dt>Location</dt><dd>${esc(o.location || '—')}</dd><dt>Seller</dt><dd>${esc(o.seller_name || '—')} ${o.seller_type ? `<span class="tag ${o.seller_type}">${o.seller_type}</span>` : ''}</dd>
         ${Object.entries(o.params).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}
         ${o.year ? `<dt>Year of production</dt><dd>${o.year} <span class="muted">(${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'from title' : 'from description'})</span></dd>` : ''}<dt>Listed on OLX</dt><dd>${o.olx_created_at ? dt.format(Date.parse(o.olx_created_at)) : '—'}</dd><dt>First seen</dt><dd>${dt.format(Date.parse(o.first_seen))}</dd><dt>Last seen</dt><dd>${dt.format(Date.parse(o.last_seen))}</dd><dt>OLX id</dt><dd class="mono">${esc(o.id)}</dd></dl></div>
-      <div class="panel"><div class="card-h"><h2>Tracked as</h2></div>${d.links.map((l) => `<div class="row between" style="padding:6px 0" data-oid="${o.id}"><div><a href="#/item/${l.item_id}">${esc(l.item_name)}</a> <span class="tag ${l.status}">${l.status}</span>${l.moved_from ? ' <span class="tag moved">moved</span>' : ''}${l.removed_at ? ' <span class="tag gone">gone</span>' : ''}</div><div class="row" data-item="${l.item_id}" style="gap:6px"><button class="btn sm" data-move title="Move to another item">⇄ Move…</button>${l.status !== 'approved' ? '<button class="btn ok sm" data-d="approved">✓ Approve</button>' : ''}${l.status !== 'rejected' ? '<button class="btn no sm" data-d="rejected">✕ Reject</button>' : ''}${l.status !== 'pending' ? '<button class="btn sm" data-d="pending">Reset</button>' : ''}</div></div>`).join('')}</div>
+      <div class="panel"><div class="card-h"><h2>Tracked as</h2></div>${d.links.map((l) => `<div class="trk" data-oid="${o.id}"><div class="trk-n"><a href="#/item/${l.item_id}">${esc(l.item_name)}</a> <span class="tag ${l.status}">${l.status}</span>${l.moved_from ? ' <span class="tag moved">moved</span>' : ''}${l.removed_at ? ' <span class="tag gone">gone</span>' : ''}</div><div class="trk-b" data-item="${l.item_id}"><button class="btn sm" data-move title="Move to another item">⇄ Move…</button>${l.status !== 'approved' ? '<button class="btn ok sm" data-d="approved">✓ Approve</button>' : ''}${l.status !== 'rejected' ? '<button class="btn no sm" data-d="rejected">✕ Reject</button>' : ''}${l.status !== 'pending' ? '<button class="btn sm" data-d="pending">Reset</button>' : ''}</div></div>`).join('')}</div>
     </div></div>
     ${d.moves.length ? `<div class="panel"><div class="card-h"><h2>Moves</h2></div>${d.moves.map((m, i) => `<div class="row between" style="padding:5px 0;font-size:13px"><span class="${m.undone_at ? 'dim' : ''}">${dt.format(Date.parse(m.at))} · ${esc(m.from_name || '?')} → <b>${esc(m.to_name || '?')}</b>${m.undone_at ? ' · undone' : ''}</span>${!m.undone_at && !d.moves.slice(0, i).some((x) => !x.undone_at) ? `<button class="btn sm" data-undo="${m.id}">Undo</button>` : ''}</div>`).join('')}</div>` : ''}
     <div class="panel"><div class="card-h"><h2>Price history</h2><span class="muted" style="font-size:12px">${d.history.length} observations</span></div><div id="ph"></div></div>
@@ -348,7 +371,7 @@ async function viewOffer(id) {
   app.querySelectorAll('[data-undo]').forEach((b) => b.onclick = async () => { try { await api(`/moves/${b.dataset.undo}/undo`, { method: 'POST', body: {} }); toast('Move undone'); refreshBadge(); viewOffer(id); } catch (er) { toast(er.message, true); } });
   app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => {
     if (e.target.closest('[data-move]')) { const l = d.links.find((x) => x.item_id === +g.dataset.item); openMoveSheet({ itemId: l.item_id, itemName: l.item_name, offer: { id: o.id, title: o.title, status: l.status }, onDone: () => viewOffer(id) }); return; }
-    const b = e.target.closest('[data-d]'); if (!b) return; api(`/items/${g.dataset.item}/offers/${id}/decision`, { method: 'POST', body: { status: b.dataset.d } }).then(() => { toast('Updated'); refreshBadge(); viewOffer(id); }).catch((er) => toast(er.message, true)); });
+    const b = e.target.closest('[data-d]'); if (!b) return; b.disabled = true; queue.enqueue({ itemId: +g.dataset.item, oid: id, status: b.dataset.d }); toast('Saved'); queue.drained().then(() => viewOffer(id)).catch(() => toast('Still syncing — it will finish in the background', true)); });
 }
 
 /* ---------- settings: install + notifications ---------- */
@@ -412,6 +435,9 @@ function setupPWA() {
       if (off) { navigator.serviceWorker.getRegistrations().then((rs) => Promise.all(rs.map((r) => r.unregister()))).then(() => caches?.keys()).then((ks) => Promise.all((ks || []).map((k) => caches.delete(k)))).catch(() => {}); }
       else {
         addEventListener('load', () => setTimeout(() => { navigator.serviceWorker.register('/sw.js').then((reg) => { document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); }); }).catch(() => {}); }, 1500));
+        const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
+        // a new worker = a new, internally consistent set of HTML+JS+CSS: switch to it once (never mid-gesture; deck/forms defer to the next route change)
+        navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadController || reloaded) return; reloaded = true; if (document.querySelector('.deck-live')) addEventListener('hashchange', () => location.reload(), { once: true }); else location.reload(); });
         navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.type === 'goto') location.href = e.data.url; if (e.data?.type === 'resubscribe') resubscribe(); });
       }
     }

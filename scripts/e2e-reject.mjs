@@ -1,0 +1,97 @@
+// E2E: real touch taps (Input.dispatchTouchEvent) on every Reject/Approve control, iPhone UA, service worker installed, copy of the DB.
+// Asserts server state and UI after each tap and reports console errors / failed requests.   node scripts/e2e-reject.mjs [--db file]
+import { spawn } from 'node:child_process';
+import { copyFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const DB = process.argv.includes('--db') ? process.argv[process.argv.indexOf('--db') + 1] : 'data/olx-watch.db';
+const PORT = 4817, BASE = `http://localhost:${PORT}`, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tmp = mkdtempSync(join(tmpdir(), 'olxw-e2e-')); copyFileSync(DB, `${tmp}/db.sqlite`);
+const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DB: `${tmp}/db.sqlite`, OLX_WATCH_SCHEDULE: 'off', BASE_URL: BASE } });
+for (let i = 0; i < 60; i++) { try { if ((await fetch(BASE + '/healthz')).ok) break; } catch {} await sleep(200); }
+const cport = 9900 + Math.floor(Math.random() * 90);
+const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${cport}`, `--user-data-dir=${tmp}/prof`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+let ws, id = 0; const pend = new Map(); const errors = [], failed = [];
+for (let i = 0; i < 40; i++) { try { const t = await (await fetch(`http://127.0.0.1:${cport}/json`)).json(); ws = new WebSocket(t.find((x) => x.type === 'page').webSocketDebuggerUrl); break; } catch { await sleep(300); } }
+await new Promise((r) => (ws.onopen = r));
+ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pend.has(d.id)) { pend.get(d.id)(d); pend.delete(d.id); }
+  else if (d.method === 'Runtime.exceptionThrown') errors.push(d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text);
+  else if (d.method === 'Runtime.consoleAPICalled' && d.params.type === 'error') errors.push('console.error: ' + d.params.args.map((a) => a.value ?? a.description).join(' '));
+  else if (d.method === 'Network.responseReceived' && d.params.response.status >= 400) failed.push(`${d.params.response.status} ${d.params.response.url.replace(BASE, '')}`); };
+const send = (method, params = {}) => new Promise((res) => { const i = ++id; pend.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async (e) => { const r = (await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true })).result; if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? 'eval failed'); return r.result?.value; };
+await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1' });
+await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+const api = async (p, o) => (await fetch(BASE + '/api' + p, o)).json();
+const goto = async (hash) => { await send('Page.navigate', { url: `${BASE}/?e=${Date.now()}${hash}` }); await sleep(2200); await ev('window.confirm=()=>true; document.getElementById("installhint").innerHTML=""; 1'); };
+/** Tap the element's center with a real touch; fails if another element would receive the tap (overlay). */
+async function tap(selector, nth = 0) {
+  const r = await ev(`(()=>{ const el=[...document.querySelectorAll(${JSON.stringify(selector)})][${nth}]; if(!el) return null; el.scrollIntoView({block:'center',behavior:'instant'}); const b=el.getBoundingClientRect(); const x=b.left+b.width/2, y=b.top+b.height/2; const top=document.elementFromPoint(x,y); return {x,y,hit: top===el||el.contains(top)||top?.closest?.(${JSON.stringify(selector)})===el, topEl: top? top.tagName+'.'+top.className : null}; })()`);
+  if (!r) throw new Error('not found: ' + selector);
+  if (!r.hit) throw new Error(`tap on ${selector} would hit ${r.topEl} (overlay!) at ${Math.round(r.x)},${Math.round(r.y)} ${await ev('JSON.stringify([innerWidth,innerHeight,scrollX,scrollY,document.documentElement.scrollWidth])')} rows=${await ev(`JSON.stringify([...document.querySelectorAll("[data-item]")].map(g=>[g.getBoundingClientRect().left|0,g.getBoundingClientRect().right|0,g.parentElement.getBoundingClientRect().right|0,[...g.querySelectorAll("button")].map(b=>b.innerText.trim()+":"+(b.getBoundingClientRect().right|0)).join(",")]))`)}`);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: r.x, y: r.y }] }); await sleep(40);
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+const results = [];
+const step = async (name, fn) => { const e0 = errors.length, f0 = failed.length; try { const note = await fn(); results.push([note?.startsWith?.('FAIL') ? 'FAIL' : 'PASS', name, note ?? '', errors.slice(e0).concat(failed.slice(f0)).join(' | ')]); } catch (e) { results.push(['FAIL', name, e.message, errors.slice(e0).concat(failed.slice(f0)).join(' | ')]); } };
+const status = async (item, oid) => (await api(`/items/${item}/offers?view=${'pending'}`)).find((o) => o.id === oid) ? 'pending' : (await api(`/items/${item}/offers?view=rejected`)).find((o) => o.id === oid) ? 'rejected' : (await api(`/items/${item}/offers?view=approved`)).find((o) => o.id === oid) ? 'approved' : 'other';
+const ov = await api('/overview?range=24h');
+const items = ov.items.filter((i) => i.counts.pending > 6).sort((a, b) => a.counts.pending - b.counts.pending);
+const A = items[0], B = items[1] ?? items[0];
+await goto('#/'); await sleep(5000); // let the service worker install and take control
+await step('service worker controls the page', async () => ((await ev('!!navigator.serviceWorker.controller')) ? 'ok' : 'FAIL no controller'));
+
+await step('Inbox: tap Reject on the first card', async () => {
+  await goto('#/inbox'); const oid = await ev(`document.querySelector('.offer').dataset.oid`); const item = await ev(`document.querySelector('.offers[data-item]').dataset.item`);
+  const n0 = await ev(`document.querySelectorAll('.offer').length`); await tap('.offer [data-d=rejected]'); await sleep(1200);
+  const s = await status(item, oid), still = await ev(`!!document.querySelector('.offer[data-oid="${oid}"]')`);
+  return s === 'rejected' && !still ? `server=rejected, card removed (${n0} cards before)` : `FAIL server=${s} cardStillShown=${still}`; });
+await step('Inbox: rapid taps on consecutive cards (race with the leaving animation / redraw)', async () => {
+  const oids = await ev(`(()=>{const c=document.querySelectorAll('.offer'); return c[0].dataset.oid+','+c[1].dataset.oid})()`);
+  const item = await ev(`document.querySelector('.offers[data-item]').dataset.item`); const [o1, o2] = oids.split(','); const same = (await api(`/items/${item}/offers?view=pending`)).some((o) => o.id === o2);
+  await tap('.offer [data-d=rejected]', 0); await sleep(60); await tap('.offer [data-d=rejected]', 1); await sleep(1500);
+  const s1 = await status(item, o1), s2 = await status(item, o2);
+  return s1 === 'rejected' && s2 === 'rejected' ? 'both rejected' : `FAIL ${o1}=${s1} ${o2}=${s2}`; });
+await step(`Item #${B.id} Pending tab: tap Reject`, async () => {
+  await goto(`#/item/${B.id}/pending`); const oid = await ev(`document.querySelector('.offer').dataset.oid`);
+  await tap('.offer [data-d=rejected]'); await sleep(1500); const s = await status(B.id, oid); return s === 'rejected' ? 'server=rejected' : `FAIL server=${s}`; });
+await step(`Item #${B.id} Approved tab: approve then reject`, async () => {
+  await goto(`#/item/${B.id}/pending`); const oid = await ev(`document.querySelector('.offer').dataset.oid`); await tap('.offer [data-d=approved]'); await sleep(1500);
+  const s1 = await status(B.id, oid); await goto(`#/item/${B.id}/approved`); await tap(`.offer[data-oid="${oid}"] [data-d=rejected]`); await sleep(1500);
+  const s2 = await status(B.id, oid); return s1 === 'approved' && s2 === 'rejected' ? 'approved -> rejected' : `FAIL ${s1} -> ${s2}`; });
+await step('Offer page: Tracked-as Reject', async () => {
+  const l = (await api(`/items/${A.id}/offers?view=pending`))[0]; await goto(`#/offer/${l.id}`); await sleep(1500); await tap(`[data-item="${A.id}"] [data-d=rejected]`); await sleep(2500);
+  const s = await status(A.id, l.id); return s === 'rejected' ? 'server=rejected' : `FAIL server=${s}`; });
+await step('Move, then reject in the target (inbox)', async () => {
+  const src = items[0], dst = (await api(`/items/${src.id}/move-targets`))[0]; const l = (await api(`/items/${src.id}/offers?view=pending`))[0];
+  await goto('#/inbox'); await send('Runtime.evaluate', { expression: 'void 0' });
+  const mv = await api(`/items/${src.id}/offers/${l.id}/move`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to_item: dst.id, mode: 'keep' }) });
+  await goto(`#/item/${dst.id}/pending`); await tap(`.offer[data-oid="${l.id}"] [data-d=rejected]`); await sleep(1500);
+  const s = await status(dst.id, l.id); return mv.ok && s === 'rejected' ? `moved to #${dst.id} then rejected` : `FAIL move=${mv.ok} server=${s}`; });
+await step('Out of scope tab: reject', async () => {
+  const it = items[0]; const l = (await api(`/items/${it.id}/offers?view=pending`))[0]; if (!l) return 'skip (nothing pending)';
+  await api(`/items/${it.id}`).then(() => 0);
+  // flag via a stricter filter then reject from the Out of scope tab
+  await fetch(`${BASE}/api/items/${it.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ require_terms: 'zzzznomatch' }) }); await sleep(400);
+  await goto(`#/item/${it.id}/scope`); const oid = await ev(`document.querySelector('.offer')?.dataset.oid`); if (!oid) return 'FAIL no out-of-scope cards';
+  await tap('.offer [data-d=rejected]'); await sleep(1500); const s = (await api(`/items/${it.id}/offers?view=rejected`)).find((o) => o.id === oid) ? 'rejected' : 'not rejected'; return s === 'rejected' ? 'server=rejected' : 'FAIL ' + s; });
+await step('Reject all pending (item tab)', async () => {
+  await goto(`#/item/${A.id}/pending`); const n = (await api(`/items/${A.id}/offers?view=pending`)).length; if (n < 2) return 'skip';
+  await tap('#rejall'); await sleep(2000); const left = (await api(`/items/${A.id}/offers?view=pending`)).length; return left === 0 ? `rejected ${n}` : `FAIL ${left} left`; });
+await step('Move sheet open does not leave an overlay that blocks the next reject', async () => {
+  await goto(`#/item/${B.id}/pending`); await tap('.offer [data-move]'); await sleep(900); await ev(`document.querySelector('#sheet [data-close]').click(); 1`); await sleep(400);
+  const gone = await ev(`!document.getElementById('sheet')`); const oid = await ev(`document.querySelector('.offer').dataset.oid`);
+  await tap('.offer [data-d=rejected]'); await sleep(1500); const s = await status(B.id, oid); return gone && s === 'rejected' ? 'ok' : `FAIL sheetGone=${gone} server=${s}`; });
+await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
+  const bad = [];
+  for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {
+    await goto(h); await sleep(1200);
+    const off = await ev(`[...document.querySelectorAll('button,a,input,select')].filter(e=>{const r=e.getBoundingClientRect(); return r.width>0 && r.height>0 && !e.closest('.tabs,.seg,.thumbs,.steps,.catlist,table,.chart') && (r.right>innerWidth+1 || r.left<-1)}).map(e=>(e.innerText||e.id||e.tagName).trim().slice(0,20)+'@'+Math.round(e.getBoundingClientRect().right)).slice(0,4)`);
+    if (off.length) bad.push(h + ': ' + off.join(', '));
+  }
+  return bad.length ? 'FAIL ' + bad.join(' | ') : 'ok'; });
+console.log(results.map((r) => `${r[0]}  ${r[1]}${r[2] ? '  — ' + r[2] : ''}${r[3] ? '\n      errors: ' + r[3] : ''}`).join('\n'));
+const bad = results.filter((r) => r[0] === 'FAIL').length; console.log(bad ? `\n${bad} FAILED` : '\nall passed');
+await send('Browser.close').catch(() => {}); chrome.kill(); srv.kill(); process.exit(bad ? 1 : 0);

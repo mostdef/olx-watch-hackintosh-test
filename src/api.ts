@@ -70,6 +70,17 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     if (res === 'timeout') { log('error', 'request timed out', { path: c.req.path }); return c.text('timeout', 503); }
   });
 
+  // compress JSON API responses (lists were 250 KB uncompressed on a slow link)
+  app.use('/api/*', async (c, next) => {
+    await next();
+    const res = c.res; const ae = c.req.header('accept-encoding') ?? '';
+    if (!res || res.headers.get('content-encoding') || !/json/.test(res.headers.get('content-type') ?? '') || c.req.path.startsWith('/api/diag') || !/\b(br|gzip)\b/.test(ae)) return;
+    const raw = Buffer.from(await res.arrayBuffer()); if (raw.length < 1024) { c.res = new Response(raw, { status: res.status, headers: res.headers }); return; }
+    const useBr = /\bbr\b/.test(ae); const body = useBr ? await br(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } }) : await gz(raw);
+    const h = new Headers(res.headers); h.set('content-encoding', useBr ? 'br' : 'gzip'); h.set('vary', 'Accept-Encoding'); h.delete('content-length');
+    c.res = new Response(body as unknown as BodyInit, { status: res.status, headers: h });
+  });
+
   // cheap liveness/health probe: no heavy DB work
   app.get('/healthz', (c) => c.json(healthReport(db, { photoQueue: photoQueueSize(), mail: mailStatus(db, mailCfg), scanRunning: runningItems() })));
 

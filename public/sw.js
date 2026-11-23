@@ -1,11 +1,13 @@
-/* olx·watch service worker. __VERSION__ is replaced by the server with a hash of the shipped UI files,
-   so any deploy changes this file => browsers install the new worker => old caches are dropped on activate. */
+/* olx·watch service worker. __VERSION__ is replaced by the server with a hash of ALL shipped UI files, so HTML, JS and CSS always
+   come from ONE consistent snapshot: the shell is precached atomically per version and served cache-first (instant), a new
+   version installs in the background and the page reloads onto it once. Stale-forever and mixed-version bugs are impossible by construction. */
 const VERSION = '__VERSION__';
 const SHELL = `olxw-shell-${VERSION}`, API = `olxw-api-${VERSION}`, IMG = 'olxw-img-v1';
-const SHELL_FILES = ['/', '/app.js', '/wizard.js', '/diag.html', '/chart.js', '/style.css', '/manifest.webmanifest', '/offline.html', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
+const SHELL_FILES = ['/', '/app.js', '/queue.js', '/wizard.js', '/chart.js', '/deck.js', '/diag.html', '/style.css', '/manifest.webmanifest', '/offline.html', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 const IMG_MAX = 150, API_MAX = 40;
-// only these GETs may be cached for offline viewing; never digests, push, mail or anything else with secrets
-const API_CACHEABLE = /^\/api\/(overview|status|items(\/\d+)?(\/offers)?|offers\/[^/]+|categories|badge)(\?|$)/;
+// read-only GETs that may be answered stale-while-revalidate (instant); everything else goes to the network (cache only as an offline fallback)
+const API_SWR = /^\/api\/(overview|status|items-lite|inbox|badge)(\?|$)/;
+const API_FALLBACK = /^\/api\/(overview|status|items(\/\d+)?(\/offers)?|offers\/[^/]+|categories|badge|inbox|items-lite)(\?|$)/;
 const NEVER = /^\/api\/(digest|new|push|mail|diag)/;
 
 self.addEventListener('install', (e) => {
@@ -20,32 +22,40 @@ self.addEventListener('activate', (e) => {
 
 const trim = async (name, max) => { const c = await caches.open(name); const keys = await c.keys(); for (let i = 0; i < keys.length - max; i++) await c.delete(keys[i]); };
 const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms));
+const tell = async (msg) => { for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage(msg); };
 
-async function networkFirst(req, cacheName, { ms = 4000, max } = {}) {
-  const c = await caches.open(cacheName);
-  try {
-    const res = await Promise.race([fetch(req), timeout(ms)]);
-    if (res.ok) { c.put(req, res.clone()).then(() => max && trim(cacheName, max)).catch(() => {}); }
-    return res;
-  } catch (e) {
-    const hit = await c.match(req, { ignoreSearch: false });
-    if (hit) return hit;
-    throw e;
-  }
+/** Shell: exactly the cached snapshot of this version; network only if a file is missing from it. */
+async function shell(req) {
+  const c = await caches.open(SHELL);
+  const hit = await c.match(req, { ignoreSearch: true });
+  if (hit) return hit;
+  return fetch(req);
+}
+/** Instant from cache, refreshed in the background; the page is told so it can re-render quietly. First visit: network. */
+async function swr(req) {
+  const c = await caches.open(API); const hit = await c.match(req);
+  const refresh = fetch(req).then(async (res) => { if (res.ok) { const prev = hit ? await hit.clone().text() : null; await c.put(req, res.clone()); trim(API, API_MAX); if (hit && prev !== (await res.clone().text())) tell({ type: 'refreshed', url: new URL(req.url).pathname + new URL(req.url).search }); } return res; });
+  if (hit) { refresh.catch(() => {}); tell({ type: 'refreshing', url: new URL(req.url).pathname }); return hit; }
+  return refresh;
+}
+async function networkWithFallback(req, ms = 10000) {
+  const c = await caches.open(API);
+  try { const res = await Promise.race([fetch(req), timeout(ms)]); if (res.ok) { c.put(req, res.clone()).then(() => trim(API, API_MAX)).catch(() => {}); } return res; }
+  catch (e) { const hit = await c.match(req); if (hit) return hit; throw e; }
 }
 
 self.addEventListener('fetch', (e) => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
-  if (NEVER.test(url.pathname)) return; // straight to network, never stored
-  if (url.pathname === '/sw.js') return;
+  if (NEVER.test(url.pathname) || url.pathname === '/sw.js') return;
   if (req.mode === 'navigate') {
-    e.respondWith((async () => { try { return await networkFirst(new Request('/'), SHELL, { ms: 6000 }); } catch { return (await caches.match('/offline.html')) || new Response('offline', { status: 503 }); } })().catch(() => fetch(req)));
+    // the app shell is the cached snapshot (instant, consistent); if it is missing/broken fall back to the network, then the offline page
+    e.respondWith((async () => { try { const c = await caches.open(SHELL); const hit = await c.match('/'); if (hit) return hit; return await Promise.race([fetch(req), timeout(8000)]); } catch { return (await caches.match('/offline.html')) || new Response('offline', { status: 503 }); } })());
     return;
   }
   if (url.pathname.startsWith('/api/')) {
-    if (!API_CACHEABLE.test(url.pathname + url.search)) return;
-    e.respondWith(networkFirst(req, API, { ms: 8000, max: API_MAX }).catch(() => fetch(req)));
+    if (!API_FALLBACK.test(url.pathname + url.search)) return;
+    e.respondWith((API_SWR.test(url.pathname + url.search) ? swr(req) : networkWithFallback(req)).catch(() => fetch(req)));
     return;
   }
   if (url.pathname.startsWith('/thumbs/')) {                      // immutable: cache-first, bounded
@@ -53,9 +63,7 @@ self.addEventListener('fetch', (e) => {
       const res = await fetch(req); if (res.ok) { c.put(req, res.clone()).then(() => trim(IMG, IMG_MAX)).catch(() => {}); } return res; })().catch(() => fetch(req)));
     return;
   }
-  if (/\.(js|css|webmanifest|png|svg|html)$/.test(url.pathname)) {   // shell assets: network-first => deploys show up immediately
-    e.respondWith(networkFirst(req, SHELL, { ms: 4000 }).catch(() => fetch(req)));
-  }
+  if (/\.(js|css|webmanifest|png|svg|html)$/.test(url.pathname)) e.respondWith(shell(req).catch(() => fetch(req)));
 });
 
 /* ---- Web Push: iOS requires a visible notification for every push ---- */

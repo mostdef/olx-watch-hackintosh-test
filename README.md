@@ -59,6 +59,14 @@ The server binds 127.0.0.1 only. To reach it from your phone, expose it inside y
 - Validation: name and search words required, duplicate names refused, min ≤ max price; a search with zero results warns but can be saved.
 - **Changing the scope never deletes history.** Stored offers that fail the new terms/price/condition are flagged *out of scope* immediately; offers a changed query/category/city no longer returns are flagged by the next complete scan (instead of being marked "gone"). Flagged offers keep their data and price history, show in an **Out of scope** tab, and are excluded from graphs, stats, digests and the inbox until you re-approve them (or the search returns them again). Offers that sell between an edit and the next scan may be labelled out-of-scope rather than gone.
 
+## Operations: logs, health, watchdog
+- `data/server.log` is JSON lines with timestamps: `boot`, `listening` (with boot time), `slow request` (> 1 s), `event loop stalled` (> 1 s), housekeeping results, `shutdown`, and `fatal` on `uncaughtException`/`unhandledRejection` (the process then exits and launchd restarts it).
+- `GET /healthz` (cheap): uptime, pid, RSS, event-loop lag (now / p99 / max over ~60 s), photo + thumbnail queue sizes, running scans and the last scan, mail status, request counters.
+- Requests have a 25 s ceiling (503) and the HTTP server has header/request timeouts.
+- Startup answers immediately; photo repair (incremental, yielding, never deletes orphans or mass-resets) and thumbnail backfill run afterwards in small batches; thumbnail generation is capped at 2 at a time; scans yield between pages.
+- **Watchdog** `scripts/watchdog.mjs` (launchd agent `local.olx-watch.watchdog`, every 60 s): probes `/healthz`; after 3 bad checks in a row (no answer, HTTP error, or loop lag > 5 s) it runs `launchctl kickstart -k gui/<uid>/local.olx-watch`, 2 min cooldown. Actions are logged to `data/watchdog.log`. Stop it with `launchctl bootout gui/$(id -u)/local.olx-watch.watchdog`.
+- `npm run loadtest -- http://localhost:PORT 45` runs a phone-like load (use a *copy* of the data dir on another port, never the production instance).
+
 ## Photos & phone performance
 Lists never load full-size photos: every stored photo gets a ~480 px JPEG thumbnail (`data/thumbs/`, created when the photo is stored, backfilled at startup, or on first request via `/thumbs/<offer>/<n>.jpg`);
 cards use lazy-loaded, explicitly sized `<img>` tags; only the offer page gallery loads originals (current photo + the next one). Photos and thumbnails are served `immutable`.

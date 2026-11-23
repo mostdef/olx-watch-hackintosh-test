@@ -12,6 +12,7 @@ import { recentChanges } from './core/changes.ts';
 import { buildSearchUrl, parseSearchUrl, scopeReason } from './olx/search.ts';
 import { CategoryIndex, loadCategories } from './olx/categories.ts';
 import { parseListingPage, smallPhotoUrl } from './olx/parse.ts';
+import { supportsYear, YEAR_PREFIXES } from './olx/capabilities.ts';
 import { OlxClient } from './olx/client.ts';
 import { scrapeItem, scrapeAll, isRunning, photoQueueSize, runningItems } from './scraper.ts';
 import { schedulerState } from './scheduler.ts';
@@ -30,11 +31,13 @@ const sinceFor = (r: string | undefined) => {
   return span == null ? null : Date.now() - span;
 };
 
-const ITEM_FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted'] as const;
+const ITEM_FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted'] as const;
 // edits to these change *which offers belong to the item*
-const SCOPE_FIELDS = ['query', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'extra_params', 'require_terms', 'exclude_terms'] as const;
+const SCOPE_FIELDS = ['query', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'extra_params', 'require_terms', 'exclude_terms'] as const;
 const clean = (k: string, v: any) => {
   if (k === 'enabled' || k === 'muted') return v ? 1 : 0;
+  if (k === 'year_unknown_ok') return v === 0 || v === false || v === '0' ? 0 : 1;
+  if (k === 'year_min' || k === 'year_max') return v === '' || v == null || Number.isNaN(Number(v)) ? null : Math.round(Number(v));
   if (k === 'max_pages') return Math.max(1, Math.min(10, Number(v) || 4));
   if (k === 'price_min' || k === 'price_max' || k === 'radius_km' || k === 'category_id') return v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v);
   if (k === 'condition') return v === 'new' || v === 'used' ? v : null;
@@ -156,6 +159,9 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     if (dup) return { status: 409 as const, error: `An item named “${m.name}” already exists.` };
     if (m.category_id && !m.category_path) { const idx = new CategoryIndex((await loadCategories(client)).list); m.category_path = idx.byId.get(m.category_id)?.path ?? null; }
     if (!m.location) m.radius_km = null;
+    if (!supportsYear(m.category_path)) { m.year_min = null; m.year_max = null; } // the year filter exists only where OLX has it
+    if (m.year_min != null && m.year_max != null && m.year_min > m.year_max) return { status: 400 as const, error: 'Year from is later than year to.' };
+    for (const y of [m.year_min, m.year_max]) if (y != null && (y < 1900 || y > new Date().getFullYear() + 1)) return { status: 400 as const, error: 'Year of production must be between 1900 and next year.' };
     if (m.price_min != null && m.price_max != null && m.price_min > m.price_max) return { status: 400 as const, error: 'Min price is higher than max price.' };
     try { buildSearchUrl(m as any); } catch (e) { return { status: 400 as const, error: (e as Error).message }; }
     return { m };
@@ -192,7 +198,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
 
   app.get('/api/categories', async (c) => {
     const t = await loadCategories(client, c.req.query('refresh') === '1');
-    return c.json(t);
+    return c.json({ ...t, caps: { year_prefixes: YEAR_PREFIXES } });
   });
 
   /** Parse a pasted OLX search URL into form fields. */
@@ -211,6 +217,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const cfg = Object.fromEntries(ITEM_FIELDS.map((k) => [k, clean(k, b[k])])) as any;
     if (!cfg.query) return c.json({ error: 'Enter some search words first.' }, 400);
     if (!cfg.location) cfg.radius_km = null;
+    if (!supportsYear(cfg.category_path)) { cfg.year_min = null; cfg.year_max = null; }
     let url: string;
     try { url = buildSearchUrl(cfg); } catch (e) { return c.json({ error: (e as Error).message }, 400); }
     try {
@@ -218,11 +225,11 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       const page = parseListingPage(html);
       const kept: any[] = [], dropped: any[] = [];
       for (const o of page.offers) {
-        const why = scopeReason({ require: cfg.require_terms, exclude: cfg.exclude_terms, condition: cfg.condition, price_min: cfg.price_min, price_max: cfg.price_max }, o);
-        const row = { id: o.id, title: o.title, price: o.price, currency: o.currency, location: o.location, photo: smallPhotoUrl(o.photos[0]), url: o.url, seller_type: o.sellerType };
+        const why = scopeReason({ require: cfg.require_terms, exclude: cfg.exclude_terms, condition: cfg.condition, price_min: cfg.price_min, price_max: cfg.price_max, year_min: cfg.year_min, year_max: cfg.year_max, year_unknown_ok: cfg.year_unknown_ok }, o);
+        const row = { id: o.id, title: o.title, year: o.year ?? null, year_source: o.yearSource ?? null, price: o.price, currency: o.currency, location: o.location, photo: smallPhotoUrl(o.photos[0]), url: o.url, seller_type: o.sellerType };
         (why ? dropped : kept).push(why ? { ...row, reason: why } : row);
       }
-      return c.json({ url, open_url: buildSearchUrl(cfg, 0, { withCondition: true }), cached, total: page.totalElements, pages: page.totalPages, fetched: page.offers.length,
+      return c.json({ url, open_url: buildSearchUrl(cfg, 0, { withCondition: true, withYear: true }), year_unknown: kept.filter((o) => o.year == null).length, cached, total: page.totalElements, pages: page.totalPages, fetched: page.offers.length,
         kept: kept.length, dropped: dropped.length, results: kept.slice(0, 12), dropped_sample: dropped.slice(0, 8), no_listing: !!page.noListing });
     } catch (e) {
       const msg = (e as Error).message;
@@ -243,7 +250,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const { series, lines } = itemSeries(db, id, sinceFor(range));
     const runs = db.prepare('SELECT * FROM scrape_runs WHERE item_id=? ORDER BY id DESC LIMIT 8').all(id);
     return c.json({
-      item: it, searchUrl: buildSearchUrl(it), openUrl: buildSearchUrl(it, 0, { withCondition: true }), category: await (async () => { const ix = new CategoryIndex((await loadCategories(client)).list); return ix.breadcrumb(it.category_id ?? ix.byPath.get(it.category_path ?? '')?.id).map((x) => x.name); })(), counts: counts(id), series, lines, runs, running: isRunning(id),
+      item: it, searchUrl: buildSearchUrl(it), openUrl: buildSearchUrl(it, 0, { withCondition: true, withYear: true }), yearSupported: supportsYear(it.category_path), category: await (async () => { const ix = new CategoryIndex((await loadCategories(client)).list); return ix.breadcrumb(it.category_id ?? ix.byPath.get(it.category_path ?? '')?.id).map((x) => x.name); })(), counts: counts(id), series, lines, runs, running: isRunning(id),
       changes: recentChanges(db, null, 15, id), distribution: itemDistribution(db, id),
     });
   });
@@ -260,7 +267,8 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND ${where}
       ORDER BY oi.first_seen DESC, o.id DESC LIMIT 500`;
     const rows = (view === 'removed' || view === 'scope' ? db.prepare(sql).all(id) : db.prepare(sql).all(id, view)) as any[];
-    return c.json(rows.map((r) => { const o = offerRow(r); delete (o as any).description; o.remote_photos = o.remote_photos.slice(0, 1); return o; }));
+    const yc = supportsYear((itemRow(id) as any)?.category_path);
+    return c.json(rows.map((r) => { const o = offerRow(r); (o as any).year_cap = yc; delete (o as any).description; o.remote_photos = o.remote_photos.slice(0, 1); return o; }));
   });
 
   app.post('/api/items/:id/offers/:oid/decision', async (c) => {

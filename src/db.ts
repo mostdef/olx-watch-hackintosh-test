@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { parseYear } from './olx/year.ts';
 
 export type DB = DatabaseSync;
 
@@ -28,6 +29,9 @@ CREATE TABLE IF NOT EXISTS items (
   location TEXT,
   radius_km INTEGER,
   condition TEXT,
+  year_min INTEGER,
+  year_max INTEGER,
+  year_unknown_ok INTEGER NOT NULL DEFAULT 1,
   scope_changed_at TEXT,
   baseline_at TEXT,
   created_at TEXT NOT NULL,
@@ -49,6 +53,8 @@ CREATE TABLE IF NOT EXISTS offers (
   photos_remote TEXT NOT NULL DEFAULT '[]',
   photos_local TEXT NOT NULL DEFAULT '[]',
   olx_created_at TEXT,
+  year INTEGER,
+  year_source TEXT,
   first_seen TEXT NOT NULL,
   last_seen TEXT NOT NULL
 );
@@ -155,6 +161,18 @@ function migrate(db: DB) {
   const cols = (db.prepare('PRAGMA table_info(items)').all() as { name: string }[]).map((c) => c.name);
   for (const [c, t] of [['category_id', 'INTEGER'], ['location', 'TEXT'], ['radius_km', 'INTEGER'], ['condition', 'TEXT'], ['scope_changed_at', 'TEXT']] as const)
     if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
+  for (const [c, t] of [['year_min', 'INTEGER'], ['year_max', 'INTEGER'], ['year_unknown_ok', 'INTEGER NOT NULL DEFAULT 1']] as const)
+    if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
+  const ocols = (db.prepare('PRAGMA table_info(offers)').all() as { name: string }[]).map((c) => c.name);
+  if (!ocols.includes('year')) {
+    db.exec('ALTER TABLE offers ADD COLUMN year INTEGER'); db.exec('ALTER TABLE offers ADD COLUMN year_source TEXT');
+    // backfill from what is already stored (structured attribute, title, explicit description statement)
+    const upd = db.prepare('UPDATE offers SET year=?, year_source=? WHERE id=?');
+    for (const r of db.prepare('SELECT id, title, description, params FROM offers').all() as any[]) {
+      const y = parseYear({ title: r.title, description: r.description, params: JSON.parse(r.params || '{}') });
+      if (y.year) upd.run(y.year, y.source, r.id);
+    }
+  }
   const lcols = (db.prepare('PRAGMA table_info(offer_items)').all() as { name: string }[]).map((c) => c.name);
   if (!lcols.includes('out_of_scope')) db.exec('ALTER TABLE offer_items ADD COLUMN out_of_scope INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('muted')) db.exec('ALTER TABLE items ADD COLUMN muted INTEGER NOT NULL DEFAULT 0');

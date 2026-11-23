@@ -11,9 +11,13 @@ export interface SearchConfig {
   search_url?: string | null; // legacy full-URL override
   price_min?: number | null;
   price_max?: number | null;
+  year_min?: number | null; // production year range (categories with the OLX year filter only)
+  year_max?: number | null;
+  year_unknown_ok?: number | boolean | null; // keep offers whose year can't be determined (default yes)
   extra_params?: string | null; // raw query string appended, e.g. "search[filter_enum_xyz][0]=a"
 }
 
+import { supportsYear } from './capabilities.ts';
 const ORIGIN = 'https://www.olx.pl';
 
 export function slugify(q: string): string {
@@ -25,7 +29,7 @@ export function slugify(q: string): string {
 
 /** Build the URL of result page `page` (0-based) for an item's search. Newest first, so a page cap keeps the freshest offers.
  *  `withCondition` additionally emits OLX's state filter (for display / pasting into OLX; not used when scraping). */
-export function buildSearchUrl(cfg: SearchConfig, page = 0, opts: { withCondition?: boolean } = {}): string {
+export function buildSearchUrl(cfg: SearchConfig, page = 0, opts: { withCondition?: boolean; withYear?: boolean } = {}): string {
   let u: URL;
   if (cfg.search_url && cfg.search_url.trim()) {
     u = new URL(cfg.search_url.trim(), ORIGIN);
@@ -42,6 +46,13 @@ export function buildSearchUrl(cfg: SearchConfig, page = 0, opts: { withConditio
   if (!sp.has('search[order]')) sp.set('search[order]', 'created_at:desc');
   if (cfg.price_min != null) sp.set('search[filter_float_price:from]', String(cfg.price_min));
   if (cfg.price_max != null) sp.set('search[filter_float_price:to]', String(cfg.price_max));
+  // OLX's year filter excludes offers without the attribute, so the scan only sends it when unknown-year offers are NOT wanted;
+  // otherwise the range is applied locally (and `withYear` shows it in the displayed / 'open on OLX' URL)
+  const yearCapable = supportsYear(cfg.category_path ?? (cfg.search_url ? new URL(cfg.search_url, ORIGIN).pathname.replace(/^\/+|\/+$/g, '') : ''));
+  if (yearCapable && (opts.withYear || cfg.year_unknown_ok === 0 || cfg.year_unknown_ok === false)) {
+    if (cfg.year_min != null) sp.set('search[filter_float_year:from]', String(cfg.year_min));
+    if (cfg.year_max != null) sp.set('search[filter_float_year:to]', String(cfg.year_max));
+  }
   if (opts.withCondition && cfg.condition) sp.set('search[filter_enum_state][0]', cfg.condition);
   if (cfg.extra_params) {
     for (const [k, v] of new URLSearchParams(cfg.extra_params.replace(/^\?/, ''))) sp.set(k, v);
@@ -54,7 +65,7 @@ export function buildSearchUrl(cfg: SearchConfig, page = 0, opts: { withConditio
 
 export interface ParsedSearch {
   query: string; category_path: string | null; category_id: number | null; location: string | null; radius_km: number | null;
-  condition: 'new' | 'used' | null; price_min: number | null; price_max: number | null; extra_params: string | null;
+  condition: 'new' | 'used' | null; price_min: number | null; price_max: number | null; year_min: number | null; year_max: number | null; extra_params: string | null;
 }
 
 /** Inverse of buildSearchUrl for a pasted OLX search URL. `resolve` maps path segments to a known category prefix. */
@@ -78,13 +89,13 @@ export function parseSearchUrl(raw: string, resolve: (segments: string[]) => { p
   const st = sp.get('search[filter_enum_state][0]');
   const extra = new URLSearchParams();
   for (const [k, v] of sp) {
-    if (['q', 'page', 'search[order]', 'search[dist]', 'search[filter_float_price:from]', 'search[filter_float_price:to]', 'search[filter_enum_state][0]'].includes(k)) continue;
+    if (['q', 'page', 'search[order]', 'search[dist]', 'search[filter_float_price:from]', 'search[filter_float_price:to]', 'search[filter_enum_state][0]', 'search[filter_float_year:from]', 'search[filter_float_year:to]'].includes(k)) continue;
     if (k.startsWith('utm_') || k === 'reason' || k === 'view') continue;
     extra.set(k, v);
   }
   return {
     query: query.trim(), category_path: path, category_id: id, location: rest.length ? rest[0] : null, radius_km: num('search[dist]'),
-    condition: st === 'new' || st === 'used' ? st : null, price_min: num('search[filter_float_price:from]'), price_max: num('search[filter_float_price:to]'),
+    condition: st === 'new' || st === 'used' ? st : null, price_min: num('search[filter_float_price:from]'), price_max: num('search[filter_float_price:to]'), year_min: num('search[filter_float_year:from]'), year_max: num('search[filter_float_year:to]'),
     extra_params: extra.toString() ? decodeURIComponent(extra.toString()) : null,
   };
 }
@@ -110,16 +121,21 @@ export function matchesFilter(f: TextFilter, title: string, description = ''): b
   return true;
 }
 
-export interface ScopeConfig extends TextFilter { condition?: 'new' | 'used' | null; price_min?: number | null; price_max?: number | null }
+export interface ScopeConfig extends TextFilter { condition?: 'new' | 'used' | null; price_min?: number | null; price_max?: number | null; year_min?: number | null; year_max?: number | null; year_unknown_ok?: number | boolean | null }
 const condOf = (v: string | undefined) => (!v ? null : /now/i.test(v) ? 'new' : /u[żz]ywan/i.test(v) ? 'used' : null);
 
 /** Why an offer falls outside an item's scope, or null if it is in scope. Used when scanning, previewing and re-evaluating after edits. */
-export function scopeReason(c: ScopeConfig, o: { title: string; description?: string; price: number | null; params?: Record<string, string> }): string | null {
+export function scopeReason(c: ScopeConfig, o: { title: string; description?: string; price: number | null; year?: number | null; params?: Record<string, string> }): string | null {
   const hay = norm(o.title + ' ' + (o.description ?? '')), title = norm(o.title);
   for (const g of groups(c.require)) if (!g.some((t) => hay.includes(t))) return `missing “${g[0]}”`;
   for (const g of groups(c.exclude)) { const hit = g.find((t) => title.includes(t)); if (hit) return `excluded “${hit}”`; }
   if (o.price != null && c.price_min != null && o.price < c.price_min) return 'below min price';
   if (o.price != null && c.price_max != null && o.price > c.price_max) return 'above max price';
+  if (c.year_min != null || c.year_max != null) {
+    if (o.year == null) { if (c.year_unknown_ok === 0 || c.year_unknown_ok === false) return 'year unknown'; }
+    else if (c.year_min != null && o.year < c.year_min) return `year ${o.year} < ${c.year_min}`;
+    else if (c.year_max != null && o.year > c.year_max) return `year ${o.year} > ${c.year_max}`;
+  }
   if (c.condition) { const oc = condOf(o.params?.['Stan']); if (oc && oc !== c.condition) return oc === 'new' ? 'new, not used' : 'used, not new'; }
   return null;
 }

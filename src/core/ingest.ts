@@ -19,9 +19,9 @@ export interface IngestResult {
 export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[], at: string, complete: boolean): IngestResult {
   const res: IngestResult = { newOffers: [], newGlobal: [], priceChanges: [], removed: [], outOfScope: [], reappeared: [] };
   const getOffer = db.prepare('SELECT price, currency FROM offers WHERE id = ?');
-  const insOffer = db.prepare(`INSERT INTO offers (id,url,title,description,price,currency,negotiable,price_label,location,seller_type,seller_name,params,photos_remote,olx_created_at,first_seen,last_seen)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-  const updOffer = db.prepare(`UPDATE offers SET url=?,title=?,description=?,price=?,currency=?,negotiable=?,price_label=?,location=?,seller_type=?,seller_name=?,params=?,photos_remote=?,last_seen=? WHERE id=?`);
+  const insOffer = db.prepare(`INSERT INTO offers (id,url,title,description,price,currency,negotiable,price_label,location,seller_type,seller_name,params,photos_remote,olx_created_at,year,year_source,first_seen,last_seen)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const updOffer = db.prepare(`UPDATE offers SET url=?,title=?,description=?,price=?,currency=?,negotiable=?,price_label=?,location=?,seller_type=?,seller_name=?,params=?,photos_remote=?,year=?,year_source=?,last_seen=? WHERE id=?`);
   const getLink = db.prepare('SELECT status, removed_at FROM offer_items WHERE item_id=? AND offer_id=?');
   const insLink = db.prepare('INSERT INTO offer_items (item_id,offer_id,status,first_seen,last_seen) VALUES (?,?,?,?,?)');
   const updLink = db.prepare('UPDATE offer_items SET last_seen=?, removed_at=NULL, out_of_scope=0 WHERE item_id=? AND offer_id=?');
@@ -34,10 +34,10 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
       const prev = getOffer.get(o.id) as { price: number | null; currency: string | null } | undefined;
       const args = [o.url, o.title, o.description, o.price, o.currency, o.negotiable ? 1 : 0, o.priceLabel, o.location, o.sellerType, o.sellerName, JSON.stringify(o.params), JSON.stringify(o.photos)] as const;
       if (!prev) {
-        insOffer.run(o.id, o.url, o.title, o.description, o.price, o.currency, o.negotiable ? 1 : 0, o.priceLabel, o.location, o.sellerType, o.sellerName, JSON.stringify(o.params), JSON.stringify(o.photos), o.createdAt, at, at);
+        insOffer.run(o.id, o.url, o.title, o.description, o.price, o.currency, o.negotiable ? 1 : 0, o.priceLabel, o.location, o.sellerType, o.sellerName, JSON.stringify(o.params), JSON.stringify(o.photos), o.createdAt, o.year ?? null, o.yearSource ?? null, at, at);
         res.newGlobal.push(o.id);
       } else {
-        updOffer.run(...args, at, o.id);
+        updOffer.run(...args, o.year ?? null, o.yearSource ?? null, at, o.id);
         if (prev.price !== o.price) res.priceChanges.push({ offerId: o.id, from: prev.price, to: o.price });
       }
       insPrice.run(o.id, at, o.price, o.currency);
@@ -81,12 +81,12 @@ export function setDecision(db: DB, itemId: number, offerId: string, status: Dec
 /** After editing an item's search scope: flag stored offers that fail the new local filters (terms / price / condition).
  *  Server-side changes (query, category, location) are resolved by the next complete scan. Nothing is deleted. */
 export function flagOutOfScope(db: DB, itemId: number, at = new Date().toISOString(), scopeReason?: (cfg: any, o: any) => string | null): number {
-  const item = db.prepare('SELECT require_terms, exclude_terms, price_min, price_max, condition FROM items WHERE id=?').get(itemId) as any;
+  const item = db.prepare('SELECT require_terms, exclude_terms, price_min, price_max, condition, year_min, year_max, year_unknown_ok FROM items WHERE id=?').get(itemId) as any;
   db.prepare('UPDATE items SET scope_changed_at=? WHERE id=?').run(at, itemId);
   if (!scopeReason) return 0;
-  const rows = db.prepare(`SELECT o.id, o.title, o.description, o.price, o.params FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.removed_at IS NULL AND oi.out_of_scope=0`).all(itemId) as any[];
+  const rows = db.prepare(`SELECT o.id, o.title, o.description, o.price, o.params, o.year FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.removed_at IS NULL AND oi.out_of_scope=0`).all(itemId) as any[];
   const flag = db.prepare('UPDATE offer_items SET out_of_scope=1 WHERE item_id=? AND offer_id=?');
   let n = 0;
-  for (const r of rows) if (scopeReason({ require: item.require_terms, exclude: item.exclude_terms, price_min: item.price_min, price_max: item.price_max, condition: item.condition }, { title: r.title, description: r.description, price: r.price, params: JSON.parse(r.params || '{}') })) { flag.run(itemId, r.id); n++; }
+  for (const r of rows) if (scopeReason({ require: item.require_terms, exclude: item.exclude_terms, price_min: item.price_min, price_max: item.price_max, condition: item.condition, year_min: item.year_min, year_max: item.year_max, year_unknown_ok: item.year_unknown_ok }, { title: r.title, description: r.description, price: r.price, year: r.year, params: JSON.parse(r.params || '{}') })) { flag.run(itemId, r.id); n++; }
   return n;
 }

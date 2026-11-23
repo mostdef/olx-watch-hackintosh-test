@@ -83,6 +83,9 @@ Lists are paginated (24 cards per item tab, 12 or fewer per item in the inbox, "
 Photo downloads are validated (content type + magic bytes), and startup repairs any non-image files and orphan folders (offers are re-queued for download). `npm run photos:repair` does that on demand.
 **Budget check:** `npm run perf:check` loads dashboard / inbox / item tabs / offer page / wizard in headless Chrome with iPhone emulation and fails if a page exceeds 4000 DOM nodes, 80 images, 6 MB transferred or ~120 MB decoded image memory (needs Google Chrome).
 
+## Year of production (motorcycles)
+Categories with OLX's year filter (currently Motoryzacja › Motocykle i Skutery and sub-categories; see `src/olx/capabilities.ts` to enable others) get **Year of production from / to** in step 3. OLX's real parameter is `search[filter_float_year:from]` / `search[filter_float_year:to]` (verified on live motorcycle searches); it hides offers that lack the attribute, so the scan sends it to OLX only when *Include offers with unknown year* is off — otherwise the range is applied locally. The year is read from OLX's "Rok produkcji" attribute, then the title (1996, 96r., '96, rocznik 96; never model numbers, cc, mileage or prices), then an explicit "rok produkcji/rocznik" statement in the description, and stored on the offer with its source. Unknown-year offers are kept with a "year ?" chip unless the toggle is off. Editing the range never deletes anything: offers outside it move to **Out of scope** until re-approved.
+
 ## Opening snapshot
 History starts at each item's **first scan** — that pass is its *opening snapshot* (stored as `items.baseline_at`; marked on the charts and in
 the offer price table). Every offer found then is archived with its price; once you approve offers, the item page shows a box/strip plot of

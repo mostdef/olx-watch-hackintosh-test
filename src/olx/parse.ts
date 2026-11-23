@@ -20,6 +20,8 @@ export interface ParsedOffer {
   refreshedAt: string | null;
   validTo: string | null;
   promoted: boolean;
+  year?: number | null;
+  yearSource?: 'attr' | 'title' | 'desc' | null;
 }
 
 export interface ParsedPage {
@@ -29,6 +31,8 @@ export interface ParsedPage {
   totalElements: number;
   noListing?: boolean; // OLX served a page without a result list (zero results / unsupported filter)
 }
+
+import { parseYear } from './year.ts';
 
 export class ParseError extends Error {}
 
@@ -64,11 +68,14 @@ export function mapAd(ad: any): ParsedOffer {
   const params: Record<string, string> = {};
   for (const p of ad.params ?? []) if (p?.name && p.value != null) params[p.name] = String(p.value);
   const sellerType = typeof ad.isBusiness === 'boolean' ? (ad.isBusiness ? 'business' : 'private') : null;
+  const description = htmlToText(String(ad.description ?? ''));
+  const yr = parseYear({ params, title: String(ad.title ?? ''), description });
   return {
+    year: yr.year, yearSource: yr.source,
     id: String(ad.id),
     url: ad.url,
     title: String(ad.title ?? '').trim(),
-    description: htmlToText(String(ad.description ?? '')),
+    description,
     price: rp && typeof rp.value === 'number' ? rp.value : null,
     currency: rp?.currencyCode ?? null,
     negotiable: !!rp?.negotiable,

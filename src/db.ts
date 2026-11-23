@@ -86,6 +86,7 @@ export function openDb(path = DB_PATH): DB {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 
@@ -101,5 +102,14 @@ export function tx<T>(db: DB, fn: () => T): T {
   } catch (e) {
     db.exec('ROLLBACK');
     throw e;
+  }
+}
+
+function migrate(db: DB) {
+  const cols = (db.prepare('PRAGMA table_info(items)').all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes('baseline_at')) {
+    // opening snapshot = the item's first successful scan; backfill from run history
+    db.exec('ALTER TABLE items ADD COLUMN baseline_at TEXT');
+    db.exec(`UPDATE items SET baseline_at = (SELECT MIN(started_at) FROM scrape_runs r WHERE r.item_id = items.id AND r.status IN ('ok','partial') AND r.found > 0)`);
   }
 }

@@ -57,7 +57,7 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
     sum.priceChanges = r.priceChanges.length;
     sum.removed = r.removed.length;
     db.prepare('UPDATE items SET last_run_at=? WHERE id=?').run(startedAt, itemId);
-    if (opts.photos !== false) await downloadPhotos(db, client, r.newGlobal).catch((e) => { sum.message = (sum.message ? sum.message + ' | ' : '') + 'photos: ' + (e as Error).message; });
+    if (opts.photos !== false) enqueuePhotos(db, client, r.newGlobal); // background: baseline lands first, photos follow
   } catch (e) {
     sum.status = e instanceof BlockedError ? 'blocked' : 'error';
     sum.message = e instanceof ParseError ? `OLX page layout changed? ${e.message}` : (e as Error).message;
@@ -92,14 +92,36 @@ export async function downloadPhotos(db: DB, client: OlxClient, offerIds: string
   }
 }
 
-/** Fetch photos for offers whose download was interrupted. */
-export async function backfillPhotos(db: DB, client: OlxClient, limit = 20) {
+// --- background photo queue: one worker, never blocks a scan ---
+const queue: string[] = [];
+let worker: Promise<void> | null = null;
+export const photoQueueSize = () => queue.length;
+
+export function enqueuePhotos(db: DB, client: OlxClient, ids: string[]) {
+  for (const id of ids) if (!queue.includes(id)) queue.push(id);
+  if (!worker && queue.length) {
+    worker = (async () => {
+      try {
+        while (queue.length) {
+          const id = queue.shift()!;
+          try { await downloadPhotos(db, client, [id]); }
+          catch (e) { if (e instanceof BlockedError) { queue.length = 0; break; } }
+        }
+      } finally { worker = null; }
+    })();
+  }
+  return worker;
+}
+export const photosIdle = async () => { while (worker) await worker; };
+
+/** Queue photo downloads for offers that still lack them (e.g. after a restart). */
+export function backfillPhotos(db: DB, client: OlxClient, limit = 5000) {
   const rows = db.prepare(`SELECT id FROM offers WHERE photos_local='[]' AND photos_remote!='[]' ORDER BY first_seen DESC LIMIT ?`).all(limit) as { id: string }[];
-  await downloadPhotos(db, client, rows.map((r) => r.id));
+  return enqueuePhotos(db, client, rows.map((r) => r.id));
 }
 
-export async function scrapeAll(db: DB, client: OlxClient): Promise<RunSummary[]> {
-  const items = db.prepare('SELECT id FROM items WHERE enabled=1 ORDER BY id').all() as { id: number }[];
+export async function scrapeAll(db: DB, client: OlxClient, opts: { onlyUnscanned?: boolean } = {}): Promise<RunSummary[]> {
+  const items = db.prepare(`SELECT id FROM items WHERE enabled=1 ${opts.onlyUnscanned ? 'AND baseline_at IS NULL' : ''} ORDER BY id`).all() as { id: number }[];
   const out: RunSummary[] = [];
   for (const it of items) {
     if (running.has(it.id)) continue;

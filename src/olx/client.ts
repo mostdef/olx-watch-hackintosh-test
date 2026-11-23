@@ -36,7 +36,14 @@ export class OlxClient {
 
   /** Serialised, rate-limited (min delay + jitter) request. */
   private lastImg = 0;
-  private async throttle(img = false) {
+  private chain: Promise<unknown> = Promise.resolve();
+  /** Serialise throttling across concurrent callers so requests really are spaced. */
+  private throttle(img = false): Promise<void> {
+    const run = this.chain.then(() => this.doThrottle(img));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+  private async doThrottle(img = false) {
     // pages: full delay (+jitter). images come from the CDN host: lighter, but still paced.
     const d = img ? Number(process.env.OLX_WATCH_IMG_DELAY_MS ?? 350) : this.minDelay;
     const prev = img ? this.lastImg : this.last;

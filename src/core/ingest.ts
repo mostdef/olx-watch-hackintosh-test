@@ -27,6 +27,8 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
   const insPrice = db.prepare('INSERT INTO price_history (offer_id,observed_at,price,currency) VALUES (?,?,?,?)');
 
   tx(db, () => {
+    // the first pass that actually stores offers is the item's opening snapshot
+    if (offers.length) db.prepare('UPDATE items SET baseline_at=? WHERE id=? AND baseline_at IS NULL').run(at, itemId);
     for (const o of offers) {
       const prev = getOffer.get(o.id) as { price: number | null; currency: string | null } | undefined;
       const args = [o.url, o.title, o.description, o.price, o.currency, o.negotiable ? 1 : 0, o.priceLabel, o.location, o.sellerType, o.sellerName, JSON.stringify(o.params), JSON.stringify(o.photos)] as const;

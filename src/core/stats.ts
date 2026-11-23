@@ -98,3 +98,26 @@ export function clipToRange(pts: number[][], since: number | null): number[][] {
   const before = pts.filter((p) => p[0] < since).at(-1);
   return before ? [[since, before[1]], ...inside] : inside;
 }
+
+export interface Distribution { at: string; prices: number[]; min: number; q1: number; median: number; q3: number; max: number; avg: number; count: number }
+const quant = (s: number[], q: number) => { const p = (s.length - 1) * q, lo = Math.floor(p), hi = Math.ceil(p); return s[lo] + (s[hi] - s[lo]) * (p - lo); };
+
+export function distributionOf(prices: number[], at: string): Distribution | null {
+  if (!prices.length) return null;
+  const s = [...prices].sort((a, b) => a - b);
+  return { at, prices: s, min: s[0], q1: quant(s, .25), median: quant(s, .5), q3: quant(s, .75), max: s[s.length - 1], avg: s.reduce((a, b) => a + b, 0) / s.length, count: s.length };
+}
+
+/** Price distribution of approved offers at the item's opening snapshot and now. */
+export function itemDistribution(db: DB, itemId: number) {
+  const base = (db.prepare('SELECT baseline_at FROM items WHERE id=?').get(itemId) as any)?.baseline_at as string | null;
+  const tracks = loadApprovedTracks(db, itemId);
+  const at = (t: number, iso: string) => distributionOf(tracks.map((o) => priceAt(o, t)).filter((p): p is number => p != null), iso);
+  const times = runTimes(db, itemId);
+  const last = times.at(-1);
+  return {
+    baseline_at: base,
+    opening: base ? at(Date.parse(base), base) : null,
+    now: last != null ? at(last, new Date(last).toISOString()) : null,
+  };
+}

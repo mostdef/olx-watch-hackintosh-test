@@ -206,3 +206,64 @@ test('seed: NX650/NX500/Rolex items, legacy Dominator item retired, tight filter
   seedItems(db2);
   assert.ok((db2.prepare("SELECT 1 FROM items WHERE name='Honda Dominator NSX'").get()));
 });
+
+test('opening snapshot: first stored pass sets baseline_at once; distribution of approved offers at opening vs now', async () => {
+  const { itemDistribution } = await import('../src/core/stats.ts');
+  const db = setup();
+  assert.equal((db.prepare('SELECT baseline_at FROM items WHERE id=1').get() as any).baseline_at, null);
+  ingestObservation(db, 1, [], T(0), true); // empty pass does not count
+  assert.equal((db.prepare('SELECT baseline_at FROM items WHERE id=1').get() as any).baseline_at, null);
+  ingestObservation(db, 1, [offer('a', 100), offer('b', 200), offer('c', 300), offer('d', 400)], T(1), true);
+  ingestObservation(db, 1, [offer('a', 90), offer('b', 200), offer('c', 300), offer('e', 1000)], T(7), true);
+  assert.equal((db.prepare('SELECT baseline_at FROM items WHERE id=1').get() as any).baseline_at, T(1));
+  for (const id of ['a', 'b', 'c', 'd', 'e']) setDecision(db, 1, id, 'approved');
+  const d = itemDistribution(db, 1);
+  assert.equal(d.opening!.count, 4);
+  assert.deepEqual([d.opening!.min, d.opening!.median, d.opening!.max], [100, 250, 400]);
+  assert.deepEqual(d.now!.prices, [90, 200, 300, 1000]); // d gone, e new
+  assert.equal(itemDistribution(db, 2).opening, null);
+});
+
+test('digest: new offers (excl. opening snapshot), price changes, removed, pending counts, html', async () => {
+  const { buildDigest, renderDigestHtml, parseSince } = await import('../src/core/digest.ts');
+  process.env.BASE_URL = 'https://mac.tail1234.ts.net/';
+  const db = setup();
+  ingestObservation(db, 1, [offer('a', 100), offer('b', 200)], T(0), true); // opening
+  ingestObservation(db, 1, [offer('a', 80), offer('c', 50, { title: 'New <b>one</b>', photos: ['https://img/1.jpg'] })], T(6), true); // a drops, b gone, c new
+  setDecision(db, 1, 'a', 'approved');
+  ingestObservation(db, 1, [offer('a', 80), offer('c', 50, { title: 'New <b>one</b>', photos: ['https://img/1.jpg'] }), offer('r', 5)], T(12), true);
+  setDecision(db, 1, 'r', 'rejected');
+  const d = buildDigest(db, T(3));
+  assert.equal(d.base_url, 'https://mac.tail1234.ts.net');
+  const it = d.items[0];
+  assert.deepEqual(it.new_offers.map((o) => o.id), ['c']); // r rejected
+  assert.equal(it.new_offers[0].app_url, 'https://mac.tail1234.ts.net/#/offer/c');
+  assert.equal(it.new_offers[0].photo_remote_url, 'https://img/1.jpg');
+  assert.deepEqual(it.price_changes.map((c) => [c.offer_id, c.from, c.to]), [['a', 100, 80]]);
+  assert.deepEqual(it.removed.map((o) => o.id), ['b']);
+  assert.equal(it.pending_review, 1); // c
+  assert.equal(d.totals.new_offers, 1);
+  assert.equal(buildDigest(db, T(0)).items[0].new_offers.length, 1, 'opening snapshot offers are not "new"');
+  assert.equal(buildDigest(db, T(20)).totals.price_changes, 0);
+  const html = renderDigestHtml(d);
+  assert.match(html, /New &lt;b&gt;one&lt;\/b&gt;/);
+  assert.match(html, /https:\/\/mac\.tail1234\.ts\.net\/#\/offer\/c/);
+  assert.ok(!/<script/i.test(html));
+  assert.throws(() => parseSince('nonsense'));
+  delete process.env.BASE_URL;
+});
+
+test('api: digest / new / digest.html endpoints answer and validate since', async () => {
+  const { createApp } = await import('../src/api.ts');
+  const db = setup();
+  ingestObservation(db, 1, [offer('a', 100)], T(0), true);
+  ingestObservation(db, 1, [offer('b', 100)], T(6), true);
+  const app = createApp(db, mkClient(async () => new Response('')));
+  const j = await (await app.request('/api/new?since=' + encodeURIComponent(T(3)))).json() as any;
+  assert.equal(j.count, 1); assert.equal(j.offers[0].item_name, 'A');
+  assert.equal((await app.request('/api/digest?since=bad')).status, 400);
+  const h = await app.request('/api/digest.html?since=' + encodeURIComponent(T(3)));
+  assert.match(h.headers.get('content-type')!, /html/);
+  assert.match(await h.text(), /Offer b/);
+  assert.equal((await app.request('/api/digest')).status, 200);
+});

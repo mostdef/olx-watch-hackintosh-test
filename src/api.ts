@@ -3,12 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { type DB, PHOTO_DIR, nowIso } from './db.ts';
 import { setDecision, type Decision } from './core/ingest.ts';
-import { itemSeries } from './core/stats.ts';
+import { itemSeries, itemDistribution } from './core/stats.ts';
 import { recentChanges } from './core/changes.ts';
 import { buildSearchUrl } from './olx/search.ts';
 import { OlxClient } from './olx/client.ts';
 import { scrapeItem, scrapeAll, isRunning } from './scraper.ts';
 import { schedulerState } from './scheduler.ts';
+import { buildDigest, parseSince, renderDigestHtml } from './core/digest.ts';
 
 const RANGES: Record<string, number | null> = { '24h': 864e5, '7d': 7 * 864e5, '30d': 30 * 864e5, '90d': 90 * 864e5, '1y': 365 * 864e5, all: null };
 const sinceFor = (r: string | undefined) => {
@@ -74,6 +75,24 @@ export function createApp(db: DB, client: OlxClient) {
     return c.json({ range, items, changes, stats, scheduler: schedulerState(db) });
   });
 
+  // --- machine-readable endpoints (the app itself never sends anything) ---
+  app.get('/api/digest', (c) => {
+    try { return c.json(buildDigest(db, parseSince(c.req.query('since')), c.req.query('item') ? Number(c.req.query('item')) : undefined)); }
+    catch (e) { return c.json({ error: (e as Error).message }, 400); }
+  });
+  app.get('/api/digest.html', (c) => {
+    try {
+      const d = buildDigest(db, parseSince(c.req.query('since')), c.req.query('item') ? Number(c.req.query('item')) : undefined);
+      return c.html(renderDigestHtml(d, { hideEmpty: c.req.query('hide_empty') === '1' }));
+    } catch (e) { return c.json({ error: (e as Error).message }, 400); }
+  });
+  app.get('/api/new', (c) => {
+    try {
+      const d = buildDigest(db, parseSince(c.req.query('since')));
+      return c.json({ since: d.since, generated_at: d.generated_at, count: d.totals.new_offers, offers: d.items.flatMap((i) => i.new_offers.map((o) => ({ ...o, item_id: i.id, item_name: i.name }))) });
+    } catch (e) { return c.json({ error: (e as Error).message }, 400); }
+  });
+
   app.get('/api/status', (c) => c.json(schedulerState(db)));
 
   app.post('/api/items', async (c) => {
@@ -111,7 +130,7 @@ export function createApp(db: DB, client: OlxClient) {
     const runs = db.prepare('SELECT * FROM scrape_runs WHERE item_id=? ORDER BY id DESC LIMIT 8').all(id);
     return c.json({
       item: it, searchUrl: buildSearchUrl(it), counts: counts(id), series, lines, runs, running: isRunning(id),
-      changes: recentChanges(db, null, 15, id),
+      changes: recentChanges(db, null, 15, id), distribution: itemDistribution(db, id),
     });
   });
 
@@ -148,9 +167,10 @@ export function createApp(db: DB, client: OlxClient) {
     const row = db.prepare('SELECT * FROM offers WHERE id=?').get(c.req.param('id')) as any;
     if (!row) return c.json({ error: 'not found' }, 404);
     const history = db.prepare('SELECT observed_at AS t, price, currency FROM price_history WHERE offer_id=? ORDER BY observed_at').all(row.id);
+    const baselines = (db.prepare('SELECT DISTINCT i.baseline_at b FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=? AND i.baseline_at IS NOT NULL').all(row.id) as any[]).map((r) => r.b);
     const links = db.prepare(`SELECT oi.item_id, i.name AS item_name, oi.status, oi.decided_at, oi.first_seen, oi.last_seen, oi.removed_at
       FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=?`).all(row.id);
-    return c.json({ offer: offerRow(row), history, links });
+    return c.json({ offer: offerRow(row), history, links, baselines });
   });
 
   let bg: Promise<unknown> | null = null;

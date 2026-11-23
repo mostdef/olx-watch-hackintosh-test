@@ -104,3 +104,13 @@ dialog { background: var(--panel); color: var(--text); border: 1px solid var(--l
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; } }
 input[type=checkbox] { width: auto; padding: 0; }
+.card-h { flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .card-h { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .legend { gap: 6px 12px; } .seg { max-width: 100%; overflow-x: auto; } .seg button { padding: 5px 9px; }
+  .offer-grid, .layout { gap: 14px; } .gallery .thumbs button { width: 64px; height: 48px; }
+  dl.facts dd { overflow-wrap: anywhere; } .panel { padding: 14px; } .tabs { margin-top: 16px; }
+  dialog { padding: 16px; } .chart-tip { font-size: 11px; }
+  aside.panel { position: static !important; }
+}
+html, body { overflow-x: clip; }

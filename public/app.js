@@ -1,4 +1,5 @@
 import { lineChart, boxPlot } from './chart.js';
+import { viewWizard } from './wizard.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
@@ -97,7 +98,7 @@ async function viewDashboard() {
     });
     $('#range').onclick = (e) => { const r = e.target.dataset.r; if (!r) return; range = r; store.set('range', r); load(); };
     $('#runall').onclick = async (e) => { e.target.disabled = true; try { await api('/scrape', { method: 'POST', body: {} }); toast('Scan started — polite pace, ~4 requests per item'); } catch (er) { toast(er.message, true); } load(); };
-    $('#add').onclick = () => itemDialog();
+    $('#add').onclick = () => { location.hash = '#/new'; };
   };
   await load();
 }
@@ -135,9 +136,10 @@ async function viewItem(id, tab) {
     const lr = d.runs[0];
     app.innerHTML = `<div class="stack fade">
       <div class="row between"><div><a class="muted" href="#/">← Dashboard</a><h1 style="margin-top:4px">${esc(it.name)}</h1>
-        <div class="muted" style="font-size:12.5px">Search: <a href="${esc(d.searchUrl)}" target="_blank" rel="noopener">${esc(it.query)}</a>${it.require_terms ? ` · must match <span class="mono">${esc(it.require_terms)}</span>` : ''}${it.exclude_terms ? ` · exclude <span class="mono">${esc(it.exclude_terms)}</span>` : ''}</div></div>
+        <div class="muted" style="font-size:12.5px">${d.category.length ? esc(d.category.join(' › ')) + ' · ' : ''}Search “${esc(it.query)}”${it.location ? ` · ${esc(it.location)}${it.radius_km ? ' +' + it.radius_km + ' km' : ''}` : ''}${it.condition ? ' · ' + it.condition : ''}${it.price_min != null || it.price_max != null ? ` · ${it.price_min ?? 0}–${it.price_max ?? '∞'} zł` : ''}${it.require_terms ? ` · must match <span class="mono">${esc(it.require_terms)}</span>` : ''}${it.exclude_terms ? ` · exclude <span class="mono">${esc(it.exclude_terms)}</span>` : ''}</div></div>
         <div class="row"><div class="seg" id="range">${RANGES.map(([k, l]) => `<button data-r="${k}" class="${k === range ? 'on' : ''}">${l}</button>`).join('')}</div>
           <button class="btn primary" id="scan" ${d.running ? 'disabled' : ''}>⟳ ${d.running ? 'Scanning…' : 'Scan now'}</button><button class="btn" id="edit">Edit search</button></div></div>
+      <div class="urlbox"><div class="row between"><span class="muted" style="font-size:12px">Exact OLX search this item runs</span><a class="btn sm" href="${esc(d.openUrl)}" target="_blank" rel="noopener">Open on OLX ↗</a></div><code>${esc(d.searchUrl)}</code>${it.condition ? `<div class="muted" style="font-size:11.5px;margin-top:4px">Condition “${it.condition}” is applied by olx-watch to offers that state it (the scan URL has no state filter).</div>` : ''}</div>
       ${lr && lr.status !== 'ok' && lr.message ? `<div class="panel" style="border-color:rgba(255,196,107,.4)">⚠ Last scan (${ago(lr.started_at)}): ${esc(lr.message)}</div>` : ''}
       <div class="kpis">
         <div class="panel kpi"><div class="l">Median</div><div class="v">${last ? money(last.median) : '—'}</div><div class="s">${last ? last.count + ' live approved offers' : 'approve offers to start'}</div></div>
@@ -149,9 +151,9 @@ async function viewItem(id, tab) {
         <div class="legend"><label><input type="checkbox" id="tmin" ${showMin ? 'checked' : ''}><i style="background:#7dffb2"></i>Min</label><label><input type="checkbox" checked disabled><i style="background:${col}"></i>Median</label><label><input type="checkbox" id="tavg" ${showAvg ? 'checked' : ''}><i style="background:#ffc46b"></i>Average</label><label><input type="checkbox" id="tlines" ${showLines ? 'checked' : ''}><i style="background:#8ea0c4;opacity:.6"></i>Individual offers (${d.lines.length})</label></div></div>
         <div id="main"></div></div>
       <div class="panel"><div class="card-h"><h2>Price distribution · approved offers</h2><span class="muted" style="font-size:12px">box = middle 50 % · bar = median · dots = individual offers${it.baseline_at ? ' · opening snapshot ' + dt.format(Date.parse(it.baseline_at)) : ''}</span></div><div id="dist"></div></div>
-      <div class="tabs" id="tabs">${[['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed]].map(([k, l, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}<span class="c">${n}</span></button>`).join('')}
+      <div class="tabs" id="tabs">${[['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])].map(([k, l, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}<span class="c">${n}</span></button>`).join('')}
         <div class="grow"></div>${tab === 'pending' && offers.length > 1 ? '<button class="btn sm no" id="rejall" style="align-self:center">Reject all pending</button>' : ''}</div>
-      <div class="offers" id="offers">${offers.length ? offers.map((o, i) => offerCard(o, tab, i)).join('') : `<div class="empty-state" style="grid-column:1/-1">${{ pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.' }[tab]}</div>`}</div>
+      <div class="offers" id="offers">${offers.length ? offers.map((o, i) => offerCard(o, tab, i)).join('') : `<div class="empty-state" style="grid-column:1/-1">${{ pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' }[tab]}</div>`}</div>
       <div class="panel"><div class="card-h"><h2>Recent scans</h2></div><table class="t"><tr><th>When</th><th>Status</th><th class="r">Pages</th><th class="r">Found</th><th class="r">New</th><th class="r">Price Δ</th><th class="r">Gone</th></tr>${d.runs.map((r) => `<tr><td>${ago(r.started_at)}</td><td><span class="tag ${r.status === 'ok' ? 'approved' : r.status === 'running' ? 'pending' : 'gone'}">${r.status}</span></td><td class="r mono">${r.pages}</td><td class="r mono">${r.found}</td><td class="r mono">${r.new_offers}</td><td class="r mono">${r.price_changes}</td><td class="r mono">${r.removed}</td></tr>`).join('') || '<tr><td colspan=7 class="muted">Never scanned.</td></tr>'}</table></div>
     </div>`;
     const series = [];
@@ -167,7 +169,7 @@ async function viewItem(id, tab) {
     $('#tlines').onchange = (e) => { showLines = e.target.checked; store.set('lines', showLines ? '1' : '0'); render(d, offers); };
     $('#tabs').onclick = (e) => { const t = e.target.closest('[data-t]')?.dataset.t; if (t) { store.set('tab', t); history.replaceState(null, '', `#/item/${id}/${t}`); viewRoute(); } };
     $('#scan').onclick = async () => { try { await api(`/items/${id}/scrape`, { method: 'POST', body: {} }); toast('Scan started'); } catch (er) { toast(er.message, true); } load(); };
-    $('#edit').onclick = () => itemDialog(it, load);
+    $('#edit').onclick = () => { location.hash = `#/item/${id}/edit`; };
     $('#rejall')?.addEventListener('click', async () => { if (!confirm(`Reject all ${offers.length} pending offers for ${it.name}? You can restore them from the Rejected tab.`)) return; await api(`/items/${id}/decisions`, { method: 'POST', body: { ids: offers.map((o) => o.id), status: 'rejected' } }); toast('Rejected ' + offers.length); load(); });
     $('#offers').onclick = (e) => decisionClick(e, id, load);
   };
@@ -177,12 +179,12 @@ async function viewItem(id, tab) {
 function offerCard(o, tab, i = 0, itemId) {
   const ph = o.photos[0] ? `style="background-image:url('/photos/${esc(o.photos[0])}')"` : (o.remote_photos[0] ? `style="background-image:url('${esc(o.remote_photos[0])}')"` : '');
   const delta = o.first_price && o.price != null && o.first_price !== o.price ? ((o.price - o.first_price) / o.first_price) * 100 : null;
-  const btn = { pending: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn no" data-d="rejected">✕ Reject</button>`, approved: `<button class="btn" data-d="pending">Back to pending</button><button class="btn no" data-d="rejected">✕ Reject</button>`, rejected: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn" data-d="pending">Restore to pending</button>`, removed: `<button class="btn" data-d="pending">Back to pending</button>` };
+  const btn = { pending: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn no" data-d="rejected">✕ Reject</button>`, approved: `<button class="btn" data-d="pending">Back to pending</button><button class="btn no" data-d="rejected">✕ Reject</button>`, rejected: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn" data-d="pending">Restore to pending</button>`, removed: `<button class="btn" data-d="pending">Back to pending</button>`, scope: `<button class="btn ok" data-d="approved" title="Put it back into scope and the graphs">✓ Re-approve</button><button class="btn no" data-d="rejected">✕ Reject</button>` };
   return `<article class="panel offer hover" style="--i:${Math.min(i, 14)}" data-oid="${o.id}">
     <a class="ph ${ph ? '' : 'none'}" href="#/offer/${o.id}" ${ph}>${o.photos.length > 1 ? `<span class="ct">${o.photos.length} 📷</span>` : ''}</a>
     <div class="b"><a class="ti" href="#/offer/${o.id}">${esc(o.title)}</a>
       <div class="row between"><span class="pr">${o.price != null ? money(o.price, o.currency) : esc(o.price_label || '—')}</span>${delta != null ? `<span class="delta ${delta < 0 ? 'down' : 'up'}">${delta < 0 ? '▼' : '▲'} ${Math.abs(delta).toFixed(1)}%</span>` : ''}</div>
-      <div class="meta"><span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
+      <div class="meta"><span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
       <div class="act">${btn[tab]}</div></div></article>`;
 }
 
@@ -242,37 +244,6 @@ async function viewOffer(id) {
   app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => { const b = e.target.closest('[data-d]'); if (!b) return; api(`/items/${g.dataset.item}/offers/${id}/decision`, { method: 'POST', body: { status: b.dataset.d } }).then(() => { toast('Updated'); viewOffer(id); }).catch((er) => toast(er.message, true)); });
 }
 
-/* ---------- item dialog ---------- */
-function itemDialog(it, done) {
-  const dlg = $('#dlg'); const v = (k) => esc(it?.[k] ?? '');
-  dlg.innerHTML = `<form method="dialog" class="stack" id="fm"><div class="row between"><h2 style="font-size:18px">${it ? 'Edit search' : 'Track a new item'}</h2><button class="btn sm" value="x" formnovalidate>✕</button></div>
-  <div class="form">
-    <label class="f full"><span>Name</span><input name="name" required value="${v('name')}" placeholder="e.g. Honda XR600R"></label>
-    <label class="f full"><span>OLX search query</span><input name="query" value="${v('query')}" placeholder="honda xr600r"><small>Searched on olx.pl sorted by newest.</small></label>
-    <label class="f full"><span>Must contain (optional)</span><input name="require_terms" value="${v('require_terms')}" placeholder="xr600"><small>OLX search is fuzzy. Offers whose title/description lack these never reach your inbox. Comma = AND, | = OR. Ignores spaces, dashes, case.</small></label>
-    <label class="f full"><span>Title must NOT contain (optional)</span><input name="exclude_terms" value="${v('exclude_terms')}" placeholder="helixlt|helixrack"></label>
-    <label class="f"><span>Category path (optional)</span><input name="category_path" value="${v('category_path')}" placeholder="motoryzacja/motocykle-skutery"></label>
-    <label class="f"><span>Max result pages (×40)</span><input name="max_pages" type="number" min="1" max="10" value="${it?.max_pages ?? 4}"></label>
-    <label class="f"><span>Min price zł</span><input name="price_min" type="number" min="0" value="${v('price_min')}"></label>
-    <label class="f"><span>Max price zł</span><input name="price_max" type="number" min="0" value="${v('price_max')}"></label>
-    <label class="f full"><span>…or paste a full OLX search URL (overrides query & category)</span><input name="search_url" value="${v('search_url')}" placeholder="https://www.olx.pl/motoryzacja/motocykle-skutery/q-dominator/"></label>
-    <label class="f full"><span>Extra URL params (optional)</span><input name="extra_params" value="${v('extra_params')}" placeholder="search[filter_enum_state][0]=used"></label>
-    <label class="f"><span><input type="checkbox" name="enabled" ${it?.enabled === 0 ? '' : 'checked'}> Scan automatically</span></label>
-    <label class="f"><span><input type="checkbox" name="muted" ${it?.muted ? 'checked' : ''}> Mute new-offer email alerts for this item</span></label>
-  </div>
-  <div class="row between"><div>${it ? '<button class="btn no sm" id="del" type="button">Delete item</button>' : ''}</div><div class="row"><button class="btn" value="x" formnovalidate>Cancel</button><button class="btn primary" id="save" type="button">${it ? 'Save' : 'Add & scan'}</button></div></div></form>`;
-  dlg.showModal();
-  $('#save').onclick = async () => {
-    const f = new FormData($('#fm')); const body = Object.fromEntries(f); body.enabled = f.get('enabled') ? 1 : 0; body.muted = f.get('muted') ? 1 : 0;
-    if (!body.name?.trim()) return toast('Name required', true);
-    try {
-      if (it) { await api('/items/' + it.id, { method: 'PATCH', body }); dlg.close(); toast('Saved — applies from next scan'); done?.(); }
-      else { const r = await api('/items', { method: 'POST', body }); dlg.close(); await api(`/items/${r.id}/scrape`, { method: 'POST', body: {} }).catch(() => {}); location.hash = `#/item/${r.id}/pending`; }
-    } catch (e) { toast(e.message, true); }
-  };
-  $('#del')?.addEventListener('click', async () => { if (!confirm(`Delete "${it.name}" and its offer links? Price history of its offers is removed with them.`)) return; await fetch('/api/items/' + it.id, { method: 'DELETE' }); dlg.close(); location.hash = '#/'; });
-}
-
 /* ---------- router ---------- */
 async function viewRoute() {
   cleanup();
@@ -280,7 +251,9 @@ async function viewRoute() {
   const [a, b, c] = h.split('/');
   document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === '' || a === 'item' ? 'dash' : '')));
   try {
-    if (a === 'item' && b) await viewItem(+b, c);
+    if (a === 'new') await viewWizard({ app, api, esc, money, toast, $ });
+    else if (a === 'item' && b && c === 'edit') await viewWizard({ app, api, esc, money, toast, $ }, +b);
+    else if (a === 'item' && b) await viewItem(+b, c);
     else if (a === 'offer' && b) await viewOffer(b);
     else if (a === 'inbox') await viewInbox();
     else await viewDashboard();

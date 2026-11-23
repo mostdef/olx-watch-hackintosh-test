@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS items (
   max_pages INTEGER NOT NULL DEFAULT 4,
   enabled INTEGER NOT NULL DEFAULT 1,
   muted INTEGER NOT NULL DEFAULT 0,
+  category_id INTEGER,
+  location TEXT,
+  radius_km INTEGER,
+  condition TEXT,
+  scope_changed_at TEXT,
   baseline_at TEXT,
   created_at TEXT NOT NULL,
   last_run_at TEXT
@@ -56,6 +61,7 @@ CREATE TABLE IF NOT EXISTS offer_items (
   first_seen TEXT NOT NULL,
   last_seen TEXT NOT NULL,
   removed_at TEXT,                   -- set when no longer found in a complete search run
+  out_of_scope INTEGER NOT NULL DEFAULT 0, -- kept, but no longer matches the item's (edited) search scope
   PRIMARY KEY (item_id, offer_id)
 );
 CREATE INDEX IF NOT EXISTS idx_oi_status ON offer_items(item_id, status);
@@ -126,6 +132,10 @@ export function tx<T>(db: DB, fn: () => T): T {
 
 function migrate(db: DB) {
   const cols = (db.prepare('PRAGMA table_info(items)').all() as { name: string }[]).map((c) => c.name);
+  for (const [c, t] of [['category_id', 'INTEGER'], ['location', 'TEXT'], ['radius_km', 'INTEGER'], ['condition', 'TEXT'], ['scope_changed_at', 'TEXT']] as const)
+    if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
+  const lcols = (db.prepare('PRAGMA table_info(offer_items)').all() as { name: string }[]).map((c) => c.name);
+  if (!lcols.includes('out_of_scope')) db.exec('ALTER TABLE offer_items ADD COLUMN out_of_scope INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('muted')) db.exec('ALTER TABLE items ADD COLUMN muted INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('baseline_at')) {
     // opening snapshot = the item's first successful scan; backfill from run history

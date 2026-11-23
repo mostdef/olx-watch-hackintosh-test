@@ -6,6 +6,7 @@ export interface IngestResult {
   newGlobal: string[]; // ids never seen before by any item (photos need downloading)
   priceChanges: { offerId: string; from: number | null; to: number | null }[];
   removed: string[];
+  outOfScope: string[];
   reappeared: string[];
 }
 
@@ -16,14 +17,14 @@ export interface IngestResult {
  * - if `complete` (every result page was fetched), links not seen are marked removed
  */
 export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[], at: string, complete: boolean): IngestResult {
-  const res: IngestResult = { newOffers: [], newGlobal: [], priceChanges: [], removed: [], reappeared: [] };
+  const res: IngestResult = { newOffers: [], newGlobal: [], priceChanges: [], removed: [], outOfScope: [], reappeared: [] };
   const getOffer = db.prepare('SELECT price, currency FROM offers WHERE id = ?');
   const insOffer = db.prepare(`INSERT INTO offers (id,url,title,description,price,currency,negotiable,price_label,location,seller_type,seller_name,params,photos_remote,olx_created_at,first_seen,last_seen)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const updOffer = db.prepare(`UPDATE offers SET url=?,title=?,description=?,price=?,currency=?,negotiable=?,price_label=?,location=?,seller_type=?,seller_name=?,params=?,photos_remote=?,last_seen=? WHERE id=?`);
   const getLink = db.prepare('SELECT status, removed_at FROM offer_items WHERE item_id=? AND offer_id=?');
   const insLink = db.prepare('INSERT INTO offer_items (item_id,offer_id,status,first_seen,last_seen) VALUES (?,?,?,?,?)');
-  const updLink = db.prepare('UPDATE offer_items SET last_seen=?, removed_at=NULL WHERE item_id=? AND offer_id=?');
+  const updLink = db.prepare('UPDATE offer_items SET last_seen=?, removed_at=NULL, out_of_scope=0 WHERE item_id=? AND offer_id=?');
   const insPrice = db.prepare('INSERT INTO price_history (offer_id,observed_at,price,currency) VALUES (?,?,?,?)');
 
   tx(db, () => {
@@ -50,13 +51,17 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
       }
     }
     if (complete) {
+      const scopeAt = (db.prepare('SELECT scope_changed_at s FROM items WHERE id=?').get(itemId) as any)?.s as string | null;
       const missing = db
-        .prepare('SELECT offer_id FROM offer_items WHERE item_id=? AND removed_at IS NULL AND last_seen < ?')
-        .all(itemId, at) as { offer_id: string }[];
-      const mark = db.prepare('UPDATE offer_items SET removed_at=? WHERE item_id=? AND offer_id=?');
+        .prepare(`SELECT offer_id, last_seen, status, decided_at FROM offer_items WHERE item_id=? AND removed_at IS NULL AND out_of_scope=0 AND last_seen < ?`)
+        .all(itemId, at) as { offer_id: string; last_seen: string; status: string; decided_at: string | null }[];
+      const gone = db.prepare('UPDATE offer_items SET removed_at=? WHERE item_id=? AND offer_id=?');
+      const oos = db.prepare('UPDATE offer_items SET out_of_scope=1 WHERE item_id=? AND offer_id=?');
       for (const m of missing) {
-        mark.run(at, itemId, m.offer_id);
-        res.removed.push(m.offer_id);
+        // not seen since the search scope was edited => it fell out of scope (kept, flagged); otherwise it vanished from OLX
+        const reapproved = m.status === 'approved' && m.decided_at && scopeAt && m.decided_at > scopeAt;
+        if (scopeAt && m.last_seen < scopeAt && !reapproved) { oos.run(itemId, m.offer_id); res.outOfScope.push(m.offer_id); }
+        else { gone.run(at, itemId, m.offer_id); res.removed.push(m.offer_id); }
       }
     }
   });
@@ -68,7 +73,20 @@ export type Decision = 'pending' | 'approved' | 'rejected';
 /** Approve / reject / reset an offer for one item. Fully reversible. */
 export function setDecision(db: DB, itemId: number, offerId: string, status: Decision, at = new Date().toISOString()): boolean {
   const r = db
-    .prepare('UPDATE offer_items SET status=?, decided_at=? WHERE item_id=? AND offer_id=?')
-    .run(status, status === 'pending' ? null : at, itemId, offerId);
+    .prepare(`UPDATE offer_items SET status=?, decided_at=?, out_of_scope=CASE WHEN ?='approved' THEN 0 ELSE out_of_scope END WHERE item_id=? AND offer_id=?`)
+    .run(status, status === 'pending' ? null : at, status, itemId, offerId);
   return Number(r.changes) > 0;
+}
+
+/** After editing an item's search scope: flag stored offers that fail the new local filters (terms / price / condition).
+ *  Server-side changes (query, category, location) are resolved by the next complete scan. Nothing is deleted. */
+export function flagOutOfScope(db: DB, itemId: number, at = new Date().toISOString(), scopeReason?: (cfg: any, o: any) => string | null): number {
+  const item = db.prepare('SELECT require_terms, exclude_terms, price_min, price_max, condition FROM items WHERE id=?').get(itemId) as any;
+  db.prepare('UPDATE items SET scope_changed_at=? WHERE id=?').run(at, itemId);
+  if (!scopeReason) return 0;
+  const rows = db.prepare(`SELECT o.id, o.title, o.description, o.price, o.params FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.removed_at IS NULL AND oi.out_of_scope=0`).all(itemId) as any[];
+  const flag = db.prepare('UPDATE offer_items SET out_of_scope=1 WHERE item_id=? AND offer_id=?');
+  let n = 0;
+  for (const r of rows) if (scopeReason({ require: item.require_terms, exclude: item.exclude_terms, price_min: item.price_min, price_max: item.price_max, condition: item.condition }, { title: r.title, description: r.description, price: r.price, params: JSON.parse(r.params || '{}') })) { flag.run(itemId, r.id); n++; }
+  return n;
 }

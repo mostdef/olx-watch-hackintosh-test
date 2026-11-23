@@ -2,10 +2,12 @@ import { Hono } from 'hono';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { type DB, PHOTO_DIR, nowIso } from './db.ts';
-import { setDecision, type Decision } from './core/ingest.ts';
+import { setDecision, flagOutOfScope, type Decision } from './core/ingest.ts';
 import { itemSeries, itemDistribution } from './core/stats.ts';
 import { recentChanges } from './core/changes.ts';
-import { buildSearchUrl } from './olx/search.ts';
+import { buildSearchUrl, parseSearchUrl, scopeReason } from './olx/search.ts';
+import { CategoryIndex, loadCategories } from './olx/categories.ts';
+import { parseListingPage } from './olx/parse.ts';
 import { OlxClient } from './olx/client.ts';
 import { scrapeItem, scrapeAll, isRunning } from './scraper.ts';
 import { schedulerState } from './scheduler.ts';
@@ -19,11 +21,15 @@ const sinceFor = (r: string | undefined) => {
   return span == null ? null : Date.now() - span;
 };
 
-const ITEM_FIELDS = ['name', 'query', 'category_path', 'search_url', 'price_min', 'price_max', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted'] as const;
+const ITEM_FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted'] as const;
+// edits to these change *which offers belong to the item*
+const SCOPE_FIELDS = ['query', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'extra_params', 'require_terms', 'exclude_terms'] as const;
 const clean = (k: string, v: any) => {
   if (k === 'enabled' || k === 'muted') return v ? 1 : 0;
   if (k === 'max_pages') return Math.max(1, Math.min(10, Number(v) || 4));
-  if (k === 'price_min' || k === 'price_max') return v === '' || v == null ? null : Number(v);
+  if (k === 'price_min' || k === 'price_max' || k === 'radius_km' || k === 'category_id') return v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v);
+  if (k === 'condition') return v === 'new' || v === 'used' ? v : null;
+  if (k === 'category_path' && typeof v === 'string') return v.replace(/^\/+|\/+$/g, '').trim() || null;
   if (typeof v === 'string') return v.trim() === '' ? null : v.trim();
   return v ?? null;
 };
@@ -40,9 +46,10 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   const app = new Hono();
 
   const counts = (itemId: number) => {
-    const rows = db.prepare(`SELECT status, removed_at IS NOT NULL AS gone, COUNT(*) c FROM offer_items WHERE item_id=? GROUP BY 1,2`).all(itemId) as any[];
-    const out = { pending: 0, approved: 0, rejected: 0, active_approved: 0, removed: 0 };
+    const rows = db.prepare(`SELECT status, removed_at IS NOT NULL AS gone, out_of_scope AS oos, COUNT(*) c FROM offer_items WHERE item_id=? GROUP BY 1,2,3`).all(itemId) as any[];
+    const out = { pending: 0, approved: 0, rejected: 0, active_approved: 0, removed: 0, out_of_scope: 0 };
     for (const r of rows) {
+      if (r.oos && r.status !== 'rejected') { out.out_of_scope += r.c; continue; }
       (out as any)[r.status] += r.c;
       if (r.status === 'approved' && !r.gone) out.active_approved += r.c;
       if (r.gone) out.removed += r.c;
@@ -97,25 +104,89 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
 
   app.get('/api/status', (c) => c.json({ ...schedulerState(db), mail: mailStatus(db, mailCfg) }));
 
+  /** Shared validation for create/edit. Returns an error response or the cleaned field map. */
+  const validate = async (b: any, base: any | null, selfId: number | null) => {
+    const m: Record<string, any> = base ? { ...base } : {};
+    for (const k of ITEM_FIELDS) if (k in b || !base) m[k] = clean(k, k in b ? b[k] : k === 'enabled' ? 1 : null);
+    if (!m.name) return { status: 400 as const, error: 'Give the item a name.' };
+    if (!m.query && !m.search_url) return { status: 400 as const, error: 'Enter some search words.' };
+    if (!m.query) m.query = m.name;
+    const dup = db.prepare('SELECT id FROM items WHERE LOWER(name)=LOWER(?) AND id IS NOT ?').get(m.name, selfId) as any;
+    if (dup) return { status: 409 as const, error: `An item named “${m.name}” already exists.` };
+    if (m.category_id && !m.category_path) { const idx = new CategoryIndex((await loadCategories(client)).list); m.category_path = idx.byId.get(m.category_id)?.path ?? null; }
+    if (!m.location) m.radius_km = null;
+    if (m.price_min != null && m.price_max != null && m.price_min > m.price_max) return { status: 400 as const, error: 'Min price is higher than max price.' };
+    try { buildSearchUrl(m as any); } catch (e) { return { status: 400 as const, error: (e as Error).message }; }
+    return { m };
+  };
+
+  const queueScan = (id: number) => { scrapeItem(db, client, id).catch(() => {}); };
+
   app.post('/api/items', async (c) => {
-    const b = await c.req.json();
-    if (!b.name?.trim() || !(b.query?.trim() || b.search_url?.trim())) return c.json({ error: 'name and query (or search URL) required' }, 400);
-    const vals = ITEM_FIELDS.map((k) => clean(k, b[k] ?? (k === 'enabled' ? 1 : null)));
-    if (!vals[1]) vals[1] = b.name.trim();
-    try { buildSearchUrl({ query: String(vals[1]), search_url: b.search_url }); } catch (e) { return c.json({ error: (e as Error).message }, 400); }
-    const r = db.prepare(`INSERT INTO items (${ITEM_FIELDS.join(',')}, created_at) VALUES (${ITEM_FIELDS.map(() => '?').join(',')}, ?)`).run(...(vals as any), nowIso());
-    return c.json({ id: Number(r.lastInsertRowid) }, 201);
+    const v = await validate(await c.req.json(), null, null);
+    if (!('m' in v)) return c.json({ error: v.error }, v.status);
+    const vm = v.m!;
+    const keys = ITEM_FIELDS.filter((k) => k in vm);
+    const r = db.prepare(`INSERT INTO items (${keys.join(',')}, created_at) VALUES (${keys.map(() => '?').join(',')}, ?)`).run(...(keys.map((k) => vm[k]) as any), nowIso());
+    const id = Number(r.lastInsertRowid);
+    queueScan(id); // baseline (opening snapshot) scan right away; photos follow in the background
+    return c.json({ id, scanning: true }, 201);
   });
 
   app.patch('/api/items/:id', async (c) => {
     const id = Number(c.req.param('id'));
-    if (!itemRow(id)) return c.json({ error: 'not found' }, 404);
+    const old = itemRow(id);
+    if (!old) return c.json({ error: 'not found' }, 404);
     const b = await c.req.json();
-    const keys = ITEM_FIELDS.filter((k) => k in b);
-    const merged = { ...itemRow(id), ...Object.fromEntries(keys.map((k) => [k, clean(k, b[k])])) };
-    try { buildSearchUrl(merged); } catch (e) { return c.json({ error: (e as Error).message }, 400); }
-    if (keys.length) db.prepare(`UPDATE items SET ${keys.map((k) => k + '=?').join(',')} WHERE id=?`).run(...(keys.map((k) => clean(k, b[k])) as any), id);
-    return c.json({ ok: true });
+    const v = await validate(b, old, id);
+    if (!('m' in v)) return c.json({ error: v.error }, v.status);
+    const vm = (v as any).m as Record<string, any>;
+    const keys = ITEM_FIELDS.filter((k) => k in b || (k === 'category_path' && 'category_id' in b) || (k === 'radius_km' && 'location' in b));
+    if (keys.length) db.prepare(`UPDATE items SET ${keys.map((k) => k + '=?').join(',')} WHERE id=?`).run(...(keys.map((k) => vm[k]) as any), id);
+    const changed = SCOPE_FIELDS.some((k) => (old[k] ?? null) !== (vm[k] ?? null));
+    let flagged = 0;
+    if (changed) { flagged = flagOutOfScope(db, id, nowIso(), scopeReason); queueScan(id); }
+    return c.json({ ok: true, scope_changed: changed, flagged });
+  });
+
+  app.get('/api/categories', async (c) => {
+    const t = await loadCategories(client, c.req.query('refresh') === '1');
+    return c.json(t);
+  });
+
+  /** Parse a pasted OLX search URL into form fields. */
+  app.post('/api/parse-url', async (c) => {
+    const { url } = await c.req.json();
+    try {
+      const idx = new CategoryIndex((await loadCategories(client)).list);
+      const p = parseSearchUrl(String(url ?? ''), (segs) => { const r = idx.matchPrefix(segs); return { path: r.category?.path ?? null, id: r.category?.id ?? null, rest: r.rest }; });
+      return c.json({ fields: p, category: idx.breadcrumb(p.category_id).map((x) => x.name) });
+    } catch (e) { return c.json({ error: (e as Error).message }, 400); }
+  });
+
+  /** Live preview: one result page, nothing is stored. */
+  app.post('/api/preview', async (c) => {
+    const b = await c.req.json();
+    const cfg = Object.fromEntries(ITEM_FIELDS.map((k) => [k, clean(k, b[k])])) as any;
+    if (!cfg.query) return c.json({ error: 'Enter some search words first.' }, 400);
+    if (!cfg.location) cfg.radius_km = null;
+    let url: string;
+    try { url = buildSearchUrl(cfg); } catch (e) { return c.json({ error: (e as Error).message }, 400); }
+    try {
+      const { html, cached } = await client.getHtml(url);
+      const page = parseListingPage(html);
+      const kept: any[] = [], dropped: any[] = [];
+      for (const o of page.offers) {
+        const why = scopeReason({ require: cfg.require_terms, exclude: cfg.exclude_terms, condition: cfg.condition, price_min: cfg.price_min, price_max: cfg.price_max }, o);
+        const row = { id: o.id, title: o.title, price: o.price, currency: o.currency, location: o.location, photo: o.photos[0] ?? null, url: o.url, seller_type: o.sellerType };
+        (why ? dropped : kept).push(why ? { ...row, reason: why } : row);
+      }
+      return c.json({ url, open_url: buildSearchUrl(cfg, 0, { withCondition: true }), cached, total: page.totalElements, pages: page.totalPages, fetched: page.offers.length,
+        kept: kept.length, dropped: dropped.length, results: kept.slice(0, 12), dropped_sample: dropped.slice(0, 8), no_listing: !!page.noListing });
+    } catch (e) {
+      const msg = (e as Error).message;
+      return c.json({ error: /HTTP 404/.test(msg) ? 'OLX does not know that address (404). Check the category and city spelling.' : msg, url }, /blocked|403|429/i.test(msg) ? 429 : 502);
+    }
   });
 
   app.delete('/api/items/:id', (c) => {
@@ -123,7 +194,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     return c.json({ ok: true });
   });
 
-  app.get('/api/items/:id', (c) => {
+  app.get('/api/items/:id', async (c) => {
     const id = Number(c.req.param('id'));
     const it = itemRow(id);
     if (!it) return c.json({ error: 'not found' }, 404);
@@ -131,7 +202,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const { series, lines } = itemSeries(db, id, sinceFor(range));
     const runs = db.prepare('SELECT * FROM scrape_runs WHERE item_id=? ORDER BY id DESC LIMIT 8').all(id);
     return c.json({
-      item: it, searchUrl: buildSearchUrl(it), counts: counts(id), series, lines, runs, running: isRunning(id),
+      item: it, searchUrl: buildSearchUrl(it), openUrl: buildSearchUrl(it, 0, { withCondition: true }), category: await (async () => { const ix = new CategoryIndex((await loadCategories(client)).list); return ix.breadcrumb(it.category_id ?? ix.byPath.get(it.category_path ?? '')?.id).map((x) => x.name); })(), counts: counts(id), series, lines, runs, running: isRunning(id),
       changes: recentChanges(db, null, 15, id), distribution: itemDistribution(db, id),
     });
   });
@@ -139,13 +210,15 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   app.get('/api/items/:id/offers', (c) => {
     const id = Number(c.req.param('id'));
     const view = c.req.query('view') ?? 'pending';
-    const where = view === 'removed' ? `oi.removed_at IS NOT NULL AND oi.status != 'rejected'` : `oi.status = ?` + (view === 'approved' ? ' AND oi.removed_at IS NULL' : '');
-    const sql = `SELECT o.*, oi.status, oi.decided_at, oi.removed_at, oi.first_seen AS item_first_seen,
+    const where = view === 'removed' ? `oi.removed_at IS NOT NULL AND oi.status != 'rejected' AND oi.out_of_scope=0`
+      : view === 'scope' ? `oi.out_of_scope=1 AND oi.status != 'rejected'`
+      : `oi.status = ?` + (view === 'approved' ? ' AND oi.removed_at IS NULL' : '') + (view === 'rejected' ? '' : ' AND oi.out_of_scope=0');
+    const sql = `SELECT o.*, oi.status, oi.decided_at, oi.removed_at, oi.out_of_scope, oi.first_seen AS item_first_seen,
         (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) AS first_price,
         (SELECT COUNT(*) FROM price_history WHERE offer_id=o.id) AS observations
       FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND ${where}
       ORDER BY oi.first_seen DESC, o.id DESC LIMIT 500`;
-    const rows = (view === 'removed' ? db.prepare(sql).all(id) : db.prepare(sql).all(id, view)) as any[];
+    const rows = (view === 'removed' || view === 'scope' ? db.prepare(sql).all(id) : db.prepare(sql).all(id, view)) as any[];
     return c.json(rows.map((r) => { const o = offerRow(r); delete o.description; return o; }));
   });
 

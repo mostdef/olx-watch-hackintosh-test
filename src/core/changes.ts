@@ -17,7 +17,7 @@ export function recentChanges(db: DB, sinceIso: string | null, limit = 50, itemI
            s.prev AS "from", s.price AS "to", s.currency
     FROM seq s
     JOIN offers o ON o.id = s.offer_id
-    JOIN offer_items oi ON oi.offer_id = s.offer_id AND oi.status = 'approved'
+    JOIN offer_items oi ON oi.offer_id = s.offer_id AND oi.status = 'approved' AND oi.out_of_scope = 0
     JOIN items i ON i.id = oi.item_id
     WHERE s.prev IS NOT NULL AND s.price IS NOT NULL AND s.price != s.prev
       AND (? IS NULL OR s.observed_at >= ?) AND (? IS NULL OR i.id = ?)

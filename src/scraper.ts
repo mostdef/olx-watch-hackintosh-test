@@ -2,12 +2,13 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { DB, PHOTO_DIR, nowIso } from './db.ts';
 import { OlxClient, BlockedError } from './olx/client.ts';
 import { parseListingPage, ParseError, type ParsedOffer } from './olx/parse.ts';
-import { buildSearchUrl, matchesFilter } from './olx/search.ts';
+import { buildSearchUrl, scopeReason } from './olx/search.ts';
 import { ingestObservation } from './core/ingest.ts';
 
 export interface ItemRow {
   id: number; name: string; query: string; category_path: string | null; search_url: string | null;
   price_min: number | null; price_max: number | null; extra_params: string | null;
+  location: string | null; radius_km: number | null; condition: 'new' | 'used' | null; category_id: number | null; scope_changed_at: string | null;
   require_terms: string | null; exclude_terms: string | null; max_pages: number; enabled: number;
 }
 
@@ -36,6 +37,7 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
         const url = buildSearchUrl(item, p);
         const { html } = await client.getHtml(url);
         const page = parseListingPage(html);
+        if (page.noListing) throw new ParseError('OLX returned no result list for this search (unsupported filter, wrong category/location?) — nothing was changed');
         sum.pages++;
         totalPages = page.totalPages;
         for (const o of page.offers) collected.set(o.id, o);
@@ -52,7 +54,7 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
       sum.status = e instanceof BlockedError ? 'blocked' : 'partial';
       sum.message = `Stopped after ${sum.pages} page(s): ${(e as Error).message}`;
     }
-    const offers = [...collected.values()].filter((o) => matchesFilter({ require: item.require_terms, exclude: item.exclude_terms }, o.title, o.description));
+    const offers = [...collected.values()].filter((o) => !scopeReason({ require: item.require_terms, exclude: item.exclude_terms, condition: item.condition, price_min: item.price_min, price_max: item.price_max }, o));
     sum.found = offers.length;
     const at = startedAt; // one timestamp per pass so removal detection is exact
     const r = ingestObservation(db, itemId, offers, at, complete);

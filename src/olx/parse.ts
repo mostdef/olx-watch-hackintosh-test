@@ -27,6 +27,7 @@ export interface ParsedPage {
   page: number;
   totalPages: number;
   totalElements: number;
+  noListing?: boolean; // OLX served a page without a result list (zero results / unsupported filter)
 }
 
 export class ParseError extends Error {}
@@ -87,6 +88,7 @@ export function mapAd(ad: any): ParsedOffer {
 export function parseListingPage(html: string): ParsedPage {
   const state = extractState(html);
   const l = state?.listing?.listing;
+  if ((!l || !Array.isArray(l.ads)) && state?.categories && !state.listing) return { offers: [], page: 0, totalPages: 0, totalElements: 0, noListing: true };
   if (!l || !Array.isArray(l.ads)) throw new ParseError('listing.ads missing in state');
   const seen = new Set<string>();
   const offers: ParsedOffer[] = [];

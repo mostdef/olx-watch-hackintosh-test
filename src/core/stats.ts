@@ -52,7 +52,7 @@ const ms = (s: string) => Date.parse(s);
 export function loadApprovedTracks(db: DB, itemId: number): OfferTrack[] {
   const rows = db
     .prepare(`SELECT o.id, o.title, oi.first_seen, oi.removed_at FROM offer_items oi JOIN offers o ON o.id=oi.offer_id
-              WHERE oi.item_id=? AND oi.status='approved'`)
+              WHERE oi.item_id=? AND oi.status='approved' AND oi.out_of_scope=0`)
     .all(itemId) as any[];
   const hist = db.prepare(`SELECT observed_at, price FROM price_history WHERE offer_id=? AND (currency IS NULL OR currency='PLN') ORDER BY observed_at`);
   return rows.map((r) => ({
@@ -67,7 +67,7 @@ export function loadApprovedTracks(db: DB, itemId: number): OfferTrack[] {
 /** Observation timestamps for an item (when its search ran successfully), de-duplicated. */
 export function runTimes(db: DB, itemId: number): number[] {
   const rows = db
-    .prepare(`SELECT DISTINCT ph.observed_at FROM price_history ph JOIN offer_items oi ON oi.offer_id=ph.offer_id WHERE oi.item_id=? ORDER BY 1`)
+    .prepare(`SELECT DISTINCT ph.observed_at FROM price_history ph JOIN offer_items oi ON oi.offer_id=ph.offer_id WHERE oi.item_id=? AND oi.out_of_scope=0 ORDER BY 1`)
     .all(itemId) as any[];
   return rows.map((r) => ms(r.observed_at));
 }

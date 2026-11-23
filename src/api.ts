@@ -136,6 +136,9 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     return new Response(randomBytes(kb * 1024), { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-encoding': 'identity' } });
   });
 
+  // light item list for jump menus (name + pending count)
+  app.get('/api/items-lite', (c) => c.json((db.prepare('SELECT id, name FROM items ORDER BY name').all() as any[]).map((i) => ({ ...i, pending: counts(i.id).pending }))));
+
   // ---- move an offer to a sibling item (+ undo) ----
   app.get('/api/items/:id/move-targets', (c) => c.json(moveTargets(db, Number(c.req.param('id')))));
   app.post('/api/items/:id/offers/:oid/move', async (c) => {

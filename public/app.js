@@ -36,10 +36,56 @@ async function api(path, opts) {
   if (!r.ok && r.status !== 202) throw Object.assign(new Error(j.error || j.reason || r.statusText), { status: r.status, body: j });
   return j;
 }
-function toast(msg, err) { const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg; $('#toasts').append(t); setTimeout(() => t.remove(), 4500); }
+function toast(msg, err, action) {
+  const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); const sp = document.createElement('span'); sp.textContent = msg; t.append(sp);
+  if (action) { const b = document.createElement('button'); b.className = 'btn sm'; b.textContent = action.label; b.onclick = async () => { b.disabled = true; t.remove(); try { await action.fn(); } catch (e) { toast(e.message, true); } }; t.append(b); }
+  $('#toasts').append(t); setTimeout(() => t.remove(), action ? 9000 : 4500);
+}
+const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+function openSheet(title, bodyHtml) {
+  closeSheet(); const s = document.createElement('div'); s.id = 'sheet';
+  s.innerHTML = `<div class="sheet-bg" data-close></div><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-h"><div class="sheet-t">${title}</div><button type="button" class="btn sm" data-close aria-label="Close">✕</button></div><div class="sheet-b">${bodyHtml}</div></div>`;
+  document.body.append(s); requestAnimationFrame(() => s.classList.add('open'));
+  s.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeSheet(); });
+  return s;
+}
+function closeSheet() { document.getElementById('sheet')?.remove(); }
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+/** "Move to…" sheet: likely siblings first. Pending offers move in one tap; others choose keep-status or pending. */
+async function openMoveSheet({ itemId, itemName, offer, onDone }) {
+  const sh = openSheet(`Move “${esc(clip(offer.title, 44))}”<small>from <b>${esc(itemName)}</b></small>`, '<div class="skeleton" style="height:140px"></div>');
+  let targets; try { targets = await api(`/items/${itemId}/move-targets`); } catch (e) { closeSheet(); return toast(e.message, true); }
+  const pend = offer.status === 'pending';
+  const row = (t) => `<div class="mrow"><div class="mn">${esc(t.name)}</div><div class="mb">${pend ? `<button class="btn primary" data-to="${t.id}" data-mode="keep">Move</button>` : `<button class="btn primary" data-to="${t.id}" data-mode="keep">Move, keep ${esc(offer.status)}</button><button class="btn" data-to="${t.id}" data-mode="pending">Move to pending</button>`}</div></div>`;
+  const sib = targets.filter((t) => t.sibling), rest = targets.filter((t) => !t.sibling);
+  sh.querySelector('.sheet-b').innerHTML = (sib.length ? `<div class="mh">Likely</div>${sib.map(row).join('')}` : '') + (rest.length ? `<div class="mh">${sib.length ? 'Other items' : 'Items'}</div>${rest.map(row).join('')}` : '') + (targets.length ? '' : '<div class="muted">No other tracked items.</div>') + '<div class="muted" style="font-size:12px;margin-top:10px">Price history and photos move with the offer. It stays out of this item’s inbox from now on.</div>';
+  sh.querySelector('.sheet-b').onclick = async (e) => {
+    const b = e.target.closest('[data-to]'); if (!b) return; sh.querySelectorAll('button').forEach((x) => (x.disabled = true));
+    try {
+      const r = await api(`/items/${itemId}/offers/${offer.id}/move`, { method: 'POST', body: { to_item: +b.dataset.to, mode: b.dataset.mode } });
+      closeSheet();
+      toast(`Moved to ${r.to_name}${r.status === 'pending' ? ' (pending)' : ' (' + r.status + ')'}`, false, { label: 'Undo', fn: async () => { await api(`/moves/${r.move_id}/undo`, { method: 'POST', body: {} }); toast('Move undone'); onDone?.({ undone: true }); refreshBadge(); } });
+      onDone?.(r); refreshBadge();
+    } catch (er) { toast(er.message, true); sh.querySelectorAll('button').forEach((x) => (x.disabled = false)); }
+  };
+}
+
+/** Sticky context bar: which list am I looking at. Tap = jump menu. */
+const ctxHtml = (name, tab, n) => `<div class="ctxbar" id="ctx"><button type="button" class="ctx" id="ctx-b" aria-label="Switch list"><span class="ctx-t"><b>${esc(name)}</b><i>·</i>${esc(tab)}<i>·</i><em>${n}</em></span><span class="ctx-c">▾</span></button></div>`;
+const setCtx = (name, tab, n) => { const t = document.querySelector('#ctx .ctx-t'); if (t) { const h = `<b>${esc(name)}</b><i>·</i>${esc(tab)}<i>·</i><em>${n}</em>`; if (t.innerHTML !== h) t.innerHTML = h; } };
+async function openJump({ currentId, tab, tabs, onItem, onTab }) {
+  const sh = openSheet('Switch list', '<div class="skeleton" style="height:140px"></div>');
+  let items; try { items = await api('/items-lite'); } catch (e) { closeSheet(); return toast(e.message, true); }
+  sh.querySelector('.sheet-b').innerHTML = (tabs ? `<div class="mh">View</div><div class="chips" id="jt">${tabs.map(([k, l, n]) => `<button type="button" class="chip tog ${k === tab ? 'on' : ''}" data-tab="${k}">${esc(l)} <b>${n}</b></button>`).join('')}</div>` : '') + `<div class="mh">Item</div>${items.map((i) => `<button type="button" class="jrow ${i.id === currentId ? 'cur' : ''}" data-item="${i.id}"><span>${esc(i.name)}</span><span class="pill">${i.pending}</span></button>`).join('')}`;
+  sh.querySelector('.sheet-b').onclick = (e) => { const t = e.target.closest('[data-tab]'), i = e.target.closest('[data-item]'); if (t) { closeSheet(); onTab?.(t.dataset.tab); } else if (i) { closeSheet(); onItem?.(+i.dataset.item); } };
+}
+let hdrObs = null;
+function syncHeaderHeight() { const h = document.querySelector('header.top'); if (!h) return; const set = () => document.documentElement.style.setProperty('--hdr-h', h.offsetHeight + 'px'); set(); if (!hdrObs && window.ResizeObserver) { hdrObs = new ResizeObserver(set); hdrObs.observe(h); } }
+let scrollOff = null;
 
 let charts = [], poll = null;
-const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; };
+const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; scrollOff?.(); scrollOff = null; closeSheet(); };
 
 /* ---------- shell: status + banner ---------- */
 async function refreshShell(overview) {
@@ -146,6 +192,8 @@ async function viewItem(id, tab) {
     const pts = (k) => d.series.filter((p) => p[k] != null).map((p) => [p.t, p[k]]);
     const last = d.series.filter((p) => p.count).at(-1);
     const lr = d.runs[0];
+    const tabsDef = [['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])];
+    const tabLabel = (tabsDef.find((t) => t[0] === tab) || [0, tab])[1], tabCount = (tabsDef.find((t) => t[0] === tab) || [0, 0, offers.length])[2];
     app.innerHTML = `<div class="stack fade">
       <div class="row between"><div><a class="muted" href="#/">← Dashboard</a><h1 style="margin-top:4px">${esc(it.name)}</h1>
         <div class="muted" style="font-size:12.5px">${d.category.length ? esc(d.category.join(' › ')) + ' · ' : ''}Search “${esc(it.query)}”${it.location ? ` · ${esc(it.location)}${it.radius_km ? ' +' + it.radius_km + ' km' : ''}` : ''}${it.condition ? ' · ' + it.condition : ''}${it.price_min != null || it.price_max != null ? ` · ${it.price_min ?? 0}–${it.price_max ?? '∞'} zł` : ''}${d.yearSupported && (it.year_min != null || it.year_max != null) ? ` · year ${it.year_min ?? '…'}–${it.year_max ?? '…'}${it.year_unknown_ok === 0 ? ' (known only)' : ' (+unknown)'}` : ''}${it.require_terms ? ` · must match <span class="mono">${esc(it.require_terms)}</span>` : ''}${it.exclude_terms ? ` · exclude <span class="mono">${esc(it.exclude_terms)}</span>` : ''}</div></div>
@@ -163,6 +211,7 @@ async function viewItem(id, tab) {
         <div class="legend"><label><input type="checkbox" id="tmin" ${showMin ? 'checked' : ''}><i style="background:#7dffb2"></i>Min</label><label><input type="checkbox" checked disabled><i style="background:${col}"></i>Median</label><label><input type="checkbox" id="tavg" ${showAvg ? 'checked' : ''}><i style="background:#ffc46b"></i>Average</label><label><input type="checkbox" id="tlines" ${showLines ? 'checked' : ''}><i style="background:#8ea0c4;opacity:.6"></i>Individual offers (${d.lines.length})</label></div></div>
         <div id="main"></div></div>
       <div class="panel"><div class="card-h"><h2>Price distribution · approved offers</h2><span class="muted" style="font-size:12px">box = middle 50 % · bar = median · dots = individual offers${it.baseline_at ? ' · opening snapshot ' + dt.format(Date.parse(it.baseline_at)) : ''}</span></div><div id="dist"></div></div>
+      ${ctxHtml(it.name, tabLabel, tabCount)}
       <div class="tabs" id="tabs">${[['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])].map(([k, l, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}<span class="c">${n}</span></button>`).join('')}
         <div class="grow"></div>${tab === 'pending' && offers.length > 1 ? '<button class="btn sm no" id="rejall" style="align-self:center">Reject all pending</button>' : ''}</div>
       <div class="offers" id="offers">${offers.length ? offers.slice(0, shown).map((o, i) => offerCard(o, tab, i)).join('') + moreBtn(offers.length - shown) : `<div class="empty-state" style="grid-column:1/-1">${{ pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' }[tab]}</div>`}</div>
@@ -183,8 +232,11 @@ async function viewItem(id, tab) {
     $('#scan').onclick = async () => { try { await api(`/items/${id}/scrape`, { method: 'POST', body: {} }); toast('Scan started'); } catch (er) { toast(er.message, true); } load(); };
     $('#edit').onclick = () => { location.hash = `#/item/${id}/edit`; };
     $('#rejall')?.addEventListener('click', async () => { if (!confirm(`Reject all ${offers.length} pending offers for ${it.name}? You can restore them from the Rejected tab.`)) return; await api(`/items/${id}/decisions`, { method: 'POST', body: { ids: offers.map((o) => o.id), status: 'rejected' } }); toast('Rejected ' + offers.length); load(); });
+    $('#ctx-b').onclick = () => openJump({ currentId: id, tab, tabs: tabsDef, onItem: (i) => { location.hash = `#/item/${i}/${tab}`; }, onTab: (t) => { store.set('tab', t); history.replaceState(null, '', `#/item/${id}/${t}`); viewRoute(); } });
     $('#offers').onclick = (e) => {
       if (e.target.closest('[data-more]')) { shown += PAGE; render(d, offers); return; }
+      const mvb = e.target.closest('[data-move]');
+      if (mvb) { const o = offers.find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: id, itemName: it.name, offer: o, onDone: () => load() }); return; }
       decisionClick(e, id, load);
     };
   };
@@ -195,12 +247,13 @@ function offerCard(o, tab, i = 0, itemId) {
   const src = thumbSrc(o);
   const delta = o.first_price && o.price != null && o.first_price !== o.price ? ((o.price - o.first_price) / o.first_price) * 100 : null;
   const btn = { pending: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn no" data-d="rejected">✕ Reject</button>`, approved: `<button class="btn" data-d="pending">Back to pending</button><button class="btn no" data-d="rejected">✕ Reject</button>`, rejected: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn" data-d="pending">Restore to pending</button>`, removed: `<button class="btn" data-d="pending">Back to pending</button>`, scope: `<button class="btn ok" data-d="approved" title="Put it back into scope and the graphs">✓ Re-approve</button><button class="btn no" data-d="rejected">✕ Reject</button>` };
+  const mv = '<button class="btn mv" data-move title="Move to another item" aria-label="Move to another item">⇄</button>';
   return `<article class="panel offer hover" style="--i:${Math.min(i, 14)}" data-oid="${o.id}">
     <a class="ph ${src ? '' : 'none'}" href="#/offer/${o.id}">${src ? `<img src="${esc(src)}" width="480" height="360" loading="lazy" decoding="async" alt="">` : ''}${o.photos.length > 1 ? `<span class="ct">${o.photos.length} 📷</span>` : ''}</a>
     <div class="b"><a class="ti" href="#/offer/${o.id}">${esc(o.title)}</a>
       <div class="row between"><span class="pr">${o.price != null ? money(o.price, o.currency) : esc(o.price_label || '—')}</span>${delta != null ? `<span class="delta ${delta < 0 ? 'down' : 'up'}">${delta < 0 ? '▼' : '▲'} ${Math.abs(delta).toFixed(1)}%</span>` : ''}</div>
-      <div class="meta">${o.year ? `<span class="tag yr" title="Year of production (${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'read from the title' : 'from the description'})">${o.year}</span>` : (o.year_cap ? '<span class="tag yr unk" title="Year could not be determined">year ?</span>' : '')}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
-      <div class="act">${btn[tab]}</div></div></article>`;
+      <div class="meta">${o.year ? `<span class="tag yr" title="Year of production (${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'read from the title' : 'from the description'})">${o.year}</span>` : (o.year_cap ? '<span class="tag yr unk" title="Year could not be determined">year ?</span>' : '')}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.moved_from ? `<span class="tag moved" title="Moved here from ${esc(o.moved_from_name || 'another item')}">moved</span>` : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
+      <div class="act">${btn[tab]}${mv}</div></div></article>`;
 }
 
 async function decisionClick(e, itemId, reload) {
@@ -227,11 +280,15 @@ async function viewInbox() {
   const first = Math.max(4, Math.min(12, Math.floor(60 / Math.max(1, lists.length)))); // cap the initial DOM/images across all sections
   lists.forEach((l) => { l[2].shown = first; });
   const draw = () => {
+    scrollOff?.(); scrollOff = null;
     app.innerHTML = `<div class="stack fade"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[1].length, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div>
+    ${lists.length ? ctxHtml(lists[0][0].name, 'Pending', lists[0][1].length) : ''}
     ${lists.length ? lists.map(([it, offers, st]) => `<section data-sec="${it.id}"><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${offers.length}</span></h2></div><div class="offers" data-item="${it.id}">${offers.slice(0, st.shown).map((x, i) => offerCard(x, 'pending', i)).join('')}${moreBtn(offers.length - st.shown)}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
     app.querySelectorAll('.offers[data-item]').forEach((g) => g.onclick = async (e) => {
       const entry = lists.find((l) => String(l[0].id) === g.dataset.item);
       if (e.target.closest('[data-more]')) { entry[2].shown += PAGE; draw(); return; }
+      const mvb = e.target.closest('[data-move]');
+      if (mvb) { const o = entry[1].find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: entry[0].id, itemName: entry[0].name, offer: o, onDone: async () => { const y = scrollY; await viewInbox(); scrollTo(0, y); } }); return; }
       const b = e.target.closest('[data-d]'); if (!b) return;
       const card = b.closest('[data-oid]'); b.disabled = true;
       try {
@@ -243,6 +300,15 @@ async function viewInbox() {
         toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
       } catch (er) { toast(er.message, true); b.disabled = false; }
     });
+    // sticky context bar follows the section at the top of the screen
+    const ctx = $('#ctx'); if (ctx) {
+      const active = () => { const th = ctx.getBoundingClientRect().bottom + 2; let cur = 0; const secs = app.querySelectorAll('[data-sec]'); secs.forEach((el, i) => { if (el.getBoundingClientRect().top <= th) cur = i; }); return lists[cur]; };
+      let tick = false, last = null;
+      const upd = () => { tick = false; const l = active(); if (l && l !== last) { last = l; setCtx(l[0].name, 'Pending', l[1].length); } };
+      const on = () => { if (!tick) { tick = true; requestAnimationFrame(upd); } };
+      addEventListener('scroll', on, { passive: true }); scrollOff = () => removeEventListener('scroll', on); upd();
+      $('#ctx-b').onclick = () => openJump({ currentId: (active() || lists[0])[0].id, onItem: (i) => { const el = app.querySelector(`[data-sec="${i}"]`); if (el) scrollTo({ top: scrollY + el.getBoundingClientRect().top - ctx.getBoundingClientRect().bottom - 6, behavior: 'smooth' }); else location.hash = `#/item/${i}/pending`; } });
+    }
   };
   draw();
 }
@@ -269,8 +335,9 @@ async function viewOffer(id) {
         <dl class="facts" style="margin-top:14px"><dt>Location</dt><dd>${esc(o.location || '—')}</dd><dt>Seller</dt><dd>${esc(o.seller_name || '—')} ${o.seller_type ? `<span class="tag ${o.seller_type}">${o.seller_type}</span>` : ''}</dd>
         ${Object.entries(o.params).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}
         ${o.year ? `<dt>Year of production</dt><dd>${o.year} <span class="muted">(${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'from title' : 'from description'})</span></dd>` : ''}<dt>Listed on OLX</dt><dd>${o.olx_created_at ? dt.format(Date.parse(o.olx_created_at)) : '—'}</dd><dt>First seen</dt><dd>${dt.format(Date.parse(o.first_seen))}</dd><dt>Last seen</dt><dd>${dt.format(Date.parse(o.last_seen))}</dd><dt>OLX id</dt><dd class="mono">${esc(o.id)}</dd></dl></div>
-      <div class="panel"><div class="card-h"><h2>Tracked as</h2></div>${d.links.map((l) => `<div class="row between" style="padding:6px 0" data-oid="${o.id}"><div><a href="#/item/${l.item_id}">${esc(l.item_name)}</a> <span class="tag ${l.status}">${l.status}</span>${l.removed_at ? ' <span class="tag gone">gone</span>' : ''}</div><div class="row" data-item="${l.item_id}" style="gap:6px">${l.status !== 'approved' ? '<button class="btn ok sm" data-d="approved">✓ Approve</button>' : ''}${l.status !== 'rejected' ? '<button class="btn no sm" data-d="rejected">✕ Reject</button>' : ''}${l.status !== 'pending' ? '<button class="btn sm" data-d="pending">Reset</button>' : ''}</div></div>`).join('')}</div>
+      <div class="panel"><div class="card-h"><h2>Tracked as</h2></div>${d.links.map((l) => `<div class="row between" style="padding:6px 0" data-oid="${o.id}"><div><a href="#/item/${l.item_id}">${esc(l.item_name)}</a> <span class="tag ${l.status}">${l.status}</span>${l.moved_from ? ' <span class="tag moved">moved</span>' : ''}${l.removed_at ? ' <span class="tag gone">gone</span>' : ''}</div><div class="row" data-item="${l.item_id}" style="gap:6px"><button class="btn sm" data-move title="Move to another item">⇄ Move…</button>${l.status !== 'approved' ? '<button class="btn ok sm" data-d="approved">✓ Approve</button>' : ''}${l.status !== 'rejected' ? '<button class="btn no sm" data-d="rejected">✕ Reject</button>' : ''}${l.status !== 'pending' ? '<button class="btn sm" data-d="pending">Reset</button>' : ''}</div></div>`).join('')}</div>
     </div></div>
+    ${d.moves.length ? `<div class="panel"><div class="card-h"><h2>Moves</h2></div>${d.moves.map((m, i) => `<div class="row between" style="padding:5px 0;font-size:13px"><span class="${m.undone_at ? 'dim' : ''}">${dt.format(Date.parse(m.at))} · ${esc(m.from_name || '?')} → <b>${esc(m.to_name || '?')}</b>${m.undone_at ? ' · undone' : ''}</span>${!m.undone_at && !d.moves.slice(0, i).some((x) => !x.undone_at) ? `<button class="btn sm" data-undo="${m.id}">Undo</button>` : ''}</div>`).join('')}</div>` : ''}
     <div class="panel"><div class="card-h"><h2>Price history</h2><span class="muted" style="font-size:12px">${d.history.length} observations</span></div><div id="ph"></div></div>
     <div class="grid2"><div class="panel"><div class="card-h"><h2>Description</h2></div><div class="desc">${esc(o.description) || '<span class="muted">No description.</span>'}</div></div>
       <div class="panel"><div class="card-h"><h2>Observations</h2></div><div style="max-height:360px;overflow:auto"><table class="t"><tr><th>When</th><th class="r">Price</th><th class="r">Δ</th></tr>${[...d.history].reverse().map((h, i, arr) => { const prev = arr[i + 1]; const dl = prev && prev.price != null && h.price != null ? h.price - prev.price : 0; return `<tr><td>${dt.format(Date.parse(h.t))}${d.baselines.includes(h.t) ? ' <span class="tag gone" title="First scan of a tracked item: history starts here">opening snapshot</span>' : ''}</td><td class="r mono">${h.price != null ? money(h.price, h.currency) : '—'}</td><td class="r mono delta ${dl < 0 ? 'down' : dl > 0 ? 'up' : 'flat'}">${dl ? (dl > 0 ? '+' : '') + PLN.format(dl) : '·'}</td></tr>`; }).join('')}</table></div></div></div></div>`;
@@ -278,7 +345,10 @@ async function viewOffer(id) {
   if (photos.length) { setPhoto(0); $('#gt').onclick = (e) => { const i = e.target.closest('[data-i]')?.dataset.i; if (i != null) setPhoto(+i); }; $('#gm .l').onclick = () => setPhoto(cur - 1); $('#gm .r').onclick = () => setPhoto(cur + 1); }
   const pts = priced.map((h) => [Date.parse(h.t), h.price]);
   charts.push(lineChart($('#ph'), { id: 'ph', height: 260, yFmt: (v) => money(v), tMax: gone ? undefined : Date.now(), markers: d.baselines.map((b) => ({ t: Date.parse(b), label: 'opening snapshot' })), series: [{ key: 'p', label: 'Price', color: '#5ee0ff', width: 2.4, step: true, glow: true, area: true, dots: pts.length < 40, points: pts, endAt: gone ? undefined : Date.now() }], empty: 'No priced observations' }));
-  app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => { const b = e.target.closest('[data-d]'); if (!b) return; api(`/items/${g.dataset.item}/offers/${id}/decision`, { method: 'POST', body: { status: b.dataset.d } }).then(() => { toast('Updated'); refreshBadge(); viewOffer(id); }).catch((er) => toast(er.message, true)); });
+  app.querySelectorAll('[data-undo]').forEach((b) => b.onclick = async () => { try { await api(`/moves/${b.dataset.undo}/undo`, { method: 'POST', body: {} }); toast('Move undone'); refreshBadge(); viewOffer(id); } catch (er) { toast(er.message, true); } });
+  app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => {
+    if (e.target.closest('[data-move]')) { const l = d.links.find((x) => x.item_id === +g.dataset.item); openMoveSheet({ itemId: l.item_id, itemName: l.item_name, offer: { id: o.id, title: o.title, status: l.status }, onDone: () => viewOffer(id) }); return; }
+    const b = e.target.closest('[data-d]'); if (!b) return; api(`/items/${g.dataset.item}/offers/${id}/decision`, { method: 'POST', body: { status: b.dataset.d } }).then(() => { toast('Updated'); refreshBadge(); viewOffer(id); }).catch((er) => toast(er.message, true)); });
 }
 
 /* ---------- settings: install + notifications ---------- */
@@ -353,6 +423,7 @@ function setupPWA() {
   } catch { /* PWA features are optional */ }
 }
 setupPWA();
+syncHeaderHeight(); addEventListener('resize', syncHeaderHeight);
 
 /* ---------- router ---------- */
 async function viewRoute() {

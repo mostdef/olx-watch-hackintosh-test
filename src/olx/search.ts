@@ -71,6 +71,7 @@ export function parseSearchUrl(raw: string, resolve: (segments: string[]) => { p
   if (segs[0] === 'oferty') segs.shift();
   if (segs[0] === 'd') throw new Error('That is an offer page, not a search. Paste a search results URL.');
   const { path, id, rest } = resolve(segs);
+  if (!query.trim() && !path && !rest.length) throw new Error('No search found in that URL');
   const sp = u.searchParams;
   const num = (k: string) => { const v = sp.get(k); return v != null && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : null; };
   const st = sp.get('search[filter_enum_state][0]');

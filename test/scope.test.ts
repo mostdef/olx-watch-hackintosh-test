@@ -76,7 +76,7 @@ test('pasted URL parsing: real OLX shapes, junk params dropped, unknown filters 
 });
 
 test('scopeReason: terms, price range, condition (only when the offer states it)', () => {
-  const o = (title: string, price: number | null, stan?: string) => ({ title, price, params: stan ? { Stan: stan } : {} });
+  const o = (title: string, price: number | null, stan?: string) => ({ title, price, params: (stan ? { Stan: stan } : {}) as Record<string, string> });
   assert.equal(scopeReason({ require: 'xr600' }, o('Honda XR 600R', 1)), null);
   assert.match(scopeReason({ require: 'xr600' }, o('iPhone XR', 1))!, /missing/);
   assert.match(scopeReason({ exclude: 'czesci,silnik' }, o('Silnik do Honda', 1))!, /excluded/);
@@ -175,7 +175,7 @@ test('api: editing the scope flags stored offers, keeps history; renaming to an 
   assert.equal(counts.out_of_scope, n); assert.equal(counts.pending, 0);
   const view = await (await app.request('/api/items/1/offers?view=scope')).json() as any[];
   assert.equal(view.length, n); assert.equal(view[0].out_of_scope, 1);
-  assert.equal((await app.request('/api/items/1/offers?view=pending').then((r) => r.json()) as any[]).length, 0);
+  assert.equal(((await (await app.request('/api/items/1/offers?view=pending')).json()) as any[]).length, 0);
   const same = await (await post(app, '/api/items/1', { name: 'A' }, 'PATCH')).json() as any; assert.equal(same.scope_changed, false);
   assert.equal((await post(app, '/api/items/2', { name: 'a' }, 'PATCH')).status, 409);
 });

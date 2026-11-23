@@ -3,7 +3,7 @@
    version installs in the background and the page reloads onto it once. Stale-forever and mixed-version bugs are impossible by construction. */
 const VERSION = '__VERSION__';
 const SHELL = `olxw-shell-${VERSION}`, API = `olxw-api-${VERSION}`, IMG = 'olxw-img-v1';
-const SHELL_FILES = ['/', '/app.js', '/queue.js', '/wizard.js', '/chart.js', '/deck.js', '/diag.html', '/style.css', '/manifest.webmanifest', '/offline.html', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
+const SHELL_FILES = ['/', '/app.js', '/queue.js', '/gesture.js', '/suggest.js', '/sorts.js', '/wizard.js', '/chart.js', '/deck.js', '/diag.html', '/style.css', '/manifest.webmanifest', '/offline.html', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 const IMG_MAX = 150, API_MAX = 40;
 // read-only GETs that may be answered stale-while-revalidate (instant); everything else goes to the network (cache only as an offline fallback)
 const API_SWR = /^\/api\/(overview|status|items-lite|inbox|badge)(\?|$)/;

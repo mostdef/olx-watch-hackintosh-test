@@ -1,4 +1,5 @@
 // Swipe review deck: one offer card at a time (current + next 2 in the DOM), photo carousel inside the card, optimistic decisions.
+import { normalizeSort, DEFAULT_SORT, sortShort } from './sorts.js';
 import { createArbiter, stamp, photoWindow, prefetchIndex, clampIndex, DEFAULTS } from './gesture.js';
 
 const stemOf = (f) => f.replace(/\.[a-z0-9]+$/i, '');
@@ -11,10 +12,11 @@ export const photoSrc = (o, i) => {
 export const photoCount = (o) => Math.max(o.photos?.length ?? 0, o.remote_photos?.length ?? 0, o.photo_total ?? 0 ? Math.min(o.photo_total, 40) : 0);
 
 export async function viewDeck(ctx, which) {
-  const { app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending, onLeave, store, ago, refreshBadge } = ctx;
+  const { app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending, onLeave, store, ago, refreshBadge, sorts, openSortSheet } = ctx;
   const itemId = which === 'all' ? 0 : +which;
   const cfg = { ...DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('olxw.deckcfg') || '{}'); } catch { return {}; } })() };
-  let sort = store.get('decksort', 'new');
+  const sortScope = which === 'all' ? 'inbox' : `item.${which}.pending`;   // same scope as the item's Pending tab: one choice, always in sync
+  let sort = normalizeSort(sorts.get(sortScope) ?? 'new', { yearCap: true, itemOnly: which !== 'all' });
   const st = { offers: [], seen: new Set(), idx: 0, total: 0, loading: false, exhausted: false, median: null, name: which === 'all' ? 'All categories' : '', yearCap: false, hist: [], sess: { approved: 0, rejected: 0, moved: 0 } };
   let top = null, preload = null, alive = true, viewer = null;
   document.body.classList.add('deck-open');
@@ -213,14 +215,13 @@ export async function viewDeck(ctx, which) {
   /* ---------- bulk shortcuts + sort ---------- */
   function openTools() {
     const sh = openSheet(`${esc(st.name)}<small>Sort and quick filters</small>`, '');
-    const sorts = [['new', 'Newest first'], ['cheap', 'Cheapest first'], ['drop', 'Biggest price drop']];
-    sh.querySelector('.sheet-b').innerHTML = `<div class="mh">Order</div><div class="chips">${sorts.map(([k, l]) => `<button type="button" class="chip tog ${k === sort ? 'on' : ''}" data-sort="${k}">${l}</button>`).join('')}</div>
+    sh.querySelector('.sheet-b').innerHTML = `<div class="mh">Order</div><button type="button" class="btn" data-sortsheet>⇅ ${esc(sortShort(sort))} — change…</button>
       ${itemId ? `<div class="mh">Reject in bulk (undoable)</div><div class="bulk">
         ${st.yearCap ? '<button type="button" class="btn" data-bulk="year_unknown=1">Year unknown</button>' : ''}<button type="button" class="btn" data-bulk="no_price=1">No price</button>
         <div class="bulkrow"><input id="b-lt" type="number" inputmode="numeric" placeholder="below zł"><button type="button" class="btn" data-bulk="lt">Reject cheaper</button></div>
         <div class="bulkrow"><input id="b-gt" type="number" inputmode="numeric" placeholder="above zł"><button type="button" class="btn" data-bulk="gt">Reject pricier</button></div></div><div id="bconfirm"></div>` : ''}`;
     sh.querySelector('.sheet-b').onclick = async (e) => {
-      const s = e.target.closest('[data-sort]'); if (s) { sort = s.dataset.sort; store.set('decksort', sort); closeSheet(); await load(true); render(); return; }
+      if (e.target.closest('[data-sortsheet]')) { closeSheet(); openSortSheet({ current: sort, ctx: { yearCap: st.yearCap, itemOnly: which !== 'all' }, onPick: async (k) => { sort = k; sorts.set(sortScope, k); await load(true); render(); }, onReset: async () => { sort = DEFAULT_SORT; sorts.reset(sortScope); await load(true); render(); } }); return; }
       const b = e.target.closest('[data-bulk]'); if (b) {
         let q = b.dataset.bulk; if (q === 'lt' || q === 'gt') { const v = +sh.querySelector(q === 'lt' ? '#b-lt' : '#b-gt').value; if (!v) return toast('Enter an amount first', true); q = `price_${q}=${v}`; }
         const pv = await api(`/items/${itemId}/bulk-preview?${q}`, { fresh: true }); const box = sh.querySelector('#bconfirm');

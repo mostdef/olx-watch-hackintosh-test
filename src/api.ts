@@ -21,6 +21,8 @@ import { health, healthReport } from './health.ts';
 import { log } from './log.ts';
 import { pendingCount } from './core/alerts.ts';
 import { dataVersion, bump } from './core/version.ts';
+// @ts-ignore shared plain-JS module (also used by the browser)
+import { normalizeSort } from '../public/sorts.js';
 import { archiveDir, archivedPhotos, archiveStats, enqueueArchive, runArchiveWorker } from './archive.ts';
 import { ARCHIVE_DIR, tx } from './db.ts';
 import { backupStatus } from './backup.ts';
@@ -177,15 +179,18 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     if (q('q')) { where.push('(o.title LIKE ? OR o.description LIKE ? OR o.location LIKE ?)'); const l = `%${q('q')!.replace(/[%_]/g, '')}%`; args.push(l, l, l); }
     const having: string[] = [];
     if (q('state') === 'active') having.push('SUM(oi.removed_at IS NULL) > 0'); else if (q('state') === 'gone') having.push('SUM(oi.removed_at IS NULL) = 0');
-    const order = { new: 'MIN(oi.decided_at) DESC', price: '(last_price IS NULL), last_price ASC', last: '(last_price IS NULL), last_price DESC', drop: '(chg IS NULL), chg ASC' }[q('sort') ?? 'new'] ?? 'MIN(oi.decided_at) DESC';
+    const asort = normalizeSort(q('sort'), { yearCap: true, itemOnly: false });   // 'discount' needs a single item median: not offered here
+    const order = ({ new: 'MIN(oi.decided_at) DESC', old: 'MIN(oi.decided_at) ASC', price_asc: '(last_price IS NULL), last_price ASC', price_desc: '(last_price IS NULL), last_price DESC', drop: '(chg IS NULL), chg ASC',
+      changed: '(chg_at IS NULL), chg_at DESC', year_desc: '(o.year IS NULL), o.year DESC', year_asc: '(o.year IS NULL), o.year ASC', title: 'o.title COLLATE NOCASE ASC' } as Record<string, string>)[asort as string] ?? 'MIN(oi.decided_at) DESC';
     const base = `FROM offers o JOIN offer_items oi ON oi.offer_id=o.id AND oi.status='approved' JOIN items i ON i.id=oi.item_id LEFT JOIN archive a ON a.offer_id=o.id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} GROUP BY o.id ${having.length ? 'HAVING ' + having.join(' AND ') : ''}`;
     const total = (db.prepare(`SELECT COUNT(*) c FROM (SELECT o.id ${base})`).get(...args) as any).c as number;
     const rows = db.prepare(`SELECT o.id, o.title, o.currency, o.location, o.year, o.first_seen, o.last_seen, o.photos_local, o.photos_remote, a.status AS astatus, a.photos_saved, a.photos_total,
         group_concat(DISTINCT i.name) AS items, MAX(oi.removed_at) AS gone_at, SUM(oi.removed_at IS NULL) AS live_links, MIN(oi.decided_at) AS approved_at,
         (SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at DESC LIMIT 1) AS last_price,
         (SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at ASC LIMIT 1) AS first_price,
-        ((SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at DESC LIMIT 1) * 1.0 / NULLIF((SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at ASC LIMIT 1), 0) - 1) AS chg
-      ${base} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`).all(...args) as any[];
+        ((SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at DESC LIMIT 1) * 1.0 / NULLIF((SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at ASC LIMIT 1), 0) - 1) AS chg,
+        ${CHG_AT} AS chg_at
+      ${base} ORDER BY ${order}, MIN(oi.decided_at) DESC, o.id DESC LIMIT ${limit} OFFSET ${offset}`).all(...args) as any[];
     const list = rows.map((r) => { const l: string[] = JSON.parse(r.photos_local || '[]'), rm: string[] = JSON.parse(r.photos_remote || '[]'); const ap = archivedPhotos(r.id); const { photos_local, photos_remote, ...rest } = r;
       return { ...rest, gone: r.live_links === 0, items: String(r.items ?? '').split(','), photo: ap[0] ? `${r.id}/${ap[0]}` : l[0] ?? null, remote: rm[0] ? rm[0] : null, photo_count: Math.max(ap.length, l.length, rm.length) }; });
     c.header('x-total-count', String(total));
@@ -358,11 +363,15 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     });
   });
 
+  // ORDER BY fragments, keyed by the whitelisted sort keys (public/sorts.js). Unknown/invalid values never reach SQL: they normalise to the default.
+  // NULLs (no price / no year / no change) always sort last; every order ends with the unique tie-break (first_seen DESC, id DESC) so pages are stable.
   const ORDER: Record<string, string> = {
-    new: 'oi.first_seen DESC, o.id DESC',
-    cheap: '(o.price IS NULL), o.price ASC, oi.first_seen DESC',
-    drop: '(chg IS NULL), chg ASC, oi.first_seen DESC', // biggest price drop first
+    new: 'oi.first_seen DESC', old: 'oi.first_seen ASC',
+    price_asc: '(o.price IS NULL), o.price ASC', price_desc: '(o.price IS NULL), o.price DESC',
+    drop: '(chg IS NULL), chg ASC', changed: '(chg_at IS NULL), chg_at DESC', discount: '(disc IS NULL), disc ASC',
+    year_desc: '(o.year IS NULL), o.year DESC', year_asc: '(o.year IS NULL), o.year ASC', title: 'o.title COLLATE NOCASE ASC',
   };
+  const CHG_AT = `(SELECT MAX(observed_at) FROM (SELECT observed_at, price, LAG(price) OVER (ORDER BY observed_at) AS prev FROM price_history WHERE offer_id=o.id) WHERE prev IS NOT NULL AND price IS NOT NULL AND price != prev)`;
   /** Slim card rows (lists), optionally the deck variant with description snippet + all photo names. Paginated: limit/offset, total in x-total-count. */
   const offerList = (id: number, q: (k: string) => string | undefined, deck = false) => {
     const view = q('view') ?? 'pending';
@@ -372,17 +381,21 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const args: any[] = [...(id ? [id] : []), ...(view === 'removed' || view === 'scope' ? [] : [view])];
     const itemCond = id ? 'oi.item_id=? AND' : '';
     const limit = Math.max(1, Math.min(500, Number(q('limit')) || 500)), offset = Math.max(0, Number(q('offset')) || 0);
+    const yc = supportsYear((itemRow(id) as any)?.category_path);
+    const sort = normalizeSort(q('sort'), { yearCap: yc, itemOnly: id !== 0 });                 // whitelist: anything else -> default
+    const median = sort === 'discount' ? itemSeries(db, id, Date.now() - 30 * 864e5).series.filter((p) => p.median != null).at(-1)?.median ?? null : null;
+    const extra = sort === 'changed' ? `${CHG_AT} AS chg_at,` : sort === 'discount' ? (median ? `CASE WHEN o.price IS NOT NULL THEN (o.price - ${Number(median)}) * 1.0 / ${Number(median)} END AS disc,` : 'NULL AS disc,') : '';
     const total = (db.prepare(`SELECT COUNT(*) c FROM offer_items oi WHERE ${itemCond} ${where}`).get(...args) as any).c as number;
     const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.category_id, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen,
+        ${extra}
         ${deck ? 'substr(o.description,1,260) AS desc,' : ''}
         oi.item_id, (SELECT name FROM items WHERE id=oi.item_id) AS item_name, oi.status, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
         (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) AS first_price,
         CASE WHEN o.price IS NOT NULL AND (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) > 0
              THEN (o.price - (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1)) * 1.0 / (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) END AS chg
       FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE ${itemCond} ${where}
-      ORDER BY ${ORDER[q('sort') ?? 'new'] ?? ORDER.new} LIMIT ${limit} OFFSET ${offset}`;
+      ORDER BY ${ORDER[sort]}, oi.first_seen DESC, o.id DESC LIMIT ${limit} OFFSET ${offset}`;
     const rows = db.prepare(sql).all(...args) as any[];
-    const yc = supportsYear((itemRow(id) as any)?.category_path);
     const maxPhotos = deck ? 40 : 5;
     const list = rows.map((r) => {
       const local: string[] = JSON.parse(r.photos_local || '[]'), remote: string[] = JSON.parse(r.photos_remote || '[]');
@@ -393,7 +406,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   };
   app.get('/api/items/:id/offers', (c) => {
     const { list, total } = offerList(Number(c.req.param('id')), (k) => c.req.query(k));
-    c.header('x-total-count', String(total)); c.header('access-control-expose-headers', 'x-total-count');
+    c.header('x-total-count', String(total)); c.header('access-control-expose-headers', 'x-total-count'); c.header('x-sort', normalizeSort(c.req.query('sort'), { yearCap: supportsYear((itemRow(Number(c.req.param('id'))) as any)?.category_path) }));
     return c.json(list);
   });
   // deck: one request = item context + the page of cards the swipe deck needs

@@ -2,11 +2,15 @@
 // Asserts server state and UI after each tap and reports console errors / failed requests.   node scripts/e2e-reject.mjs [--db file]
 import { spawn } from 'node:child_process';
 import { makeDevData } from './lib/devdata.mjs';
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const PORT = 4817, BASE = `http://localhost:${PORT}`, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dev = makeDevData('olxw-e2e-'); const tmp = dev.dir;
+// Production may have almost no pending offers left; the suite needs a pool to decide on. Re-open some rejected ones in the THROW-AWAY copy only.
+execFileSync('sqlite3', [dev.db, `UPDATE offer_items SET status='pending', decided_at=NULL WHERE rowid IN (SELECT rowid FROM offer_items WHERE status='rejected' AND removed_at IS NULL AND out_of_scope=0 AND item_id=5 ORDER BY rowid DESC LIMIT 40)`]);
+for (const [it, n] of [[4, 16], [3, 16], [1, 12]]) execFileSync('sqlite3', [dev.db, `UPDATE offer_items SET status='pending', decided_at=NULL WHERE rowid IN (SELECT rowid FROM offer_items WHERE status='rejected' AND removed_at IS NULL AND out_of_scope=0 AND item_id=${it} ORDER BY rowid DESC LIMIT ${n})`]);
 const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DATA: tmp, OLX_WATCH_DB: dev.db, OLX_WATCH_SCHEDULE: 'off', OLX_WATCH_NO_ARCHIVE_WORKER: '1', BASE_URL: BASE, OLX_WATCH_BACKUPS: `${tmp}/backups`, OLX_WATCH_EXPORTS: `${tmp}/exports` } });
 for (let i = 0; i < 60; i++) { try { if ((await fetch(BASE + '/healthz')).ok) break; } catch {} await sleep(200); }
 const cport = 9900 + Math.floor(Math.random() * 90);
@@ -151,6 +155,40 @@ await step('Archive page renders cards and filters; offer page shows the saved-c
   const href = await ev(`document.querySelector('#arc-grid .offer').getAttribute('href')`); await goto(href); await sleep(1200);
   const panel = await ev(`/Saved copy|Archive incomplete/.test(document.body.innerText)`);
   return n > 0 && none === 0 && panel ? `${n} archive cards, search filters to 0, offer page has the saved-copy panel` : `FAIL cards=${n} afterSearch=${none} panel=${panel}`; });
+
+await step('Move sheet: "+ New list…" creates a list from the offer and moves it in (prefilled name, one tap), with Undo', async () => {
+  await ev("localStorage.setItem('olxw.inbox','list')"); await goto('#/inbox'); await sleep(900);
+  const oid = await ev(`document.querySelector('.offer').dataset.oid`); const srcItem = await ev(`document.querySelector('.offers[data-item]').dataset.item`);
+  await tap('.offer [data-move]'); await sleep(900);
+  const pinned = await ev(`!!document.querySelector('#sheet [data-newlist]')`); await tap('#sheet [data-newlist]'); await sleep(900);
+  const prefill = await ev(`document.getElementById('nl-name').value`), q = await ev(`document.getElementById('nl-query').value`);
+  const name = 'E2E New List ' + Date.now() % 100000;
+  await ev(`(()=>{const i=document.getElementById('nl-name'); i.value=${JSON.stringify(name)}; i.dispatchEvent(new Event('input',{bubbles:true})); return 1})()`);
+  await tap('#sheet [data-go=keep]'); await sleep(2500);
+  const items = await api('/items-lite'); const created = items.find((i) => i.name === name);
+  const inNew = created ? (await api(`/items/${created.id}/offers?view=pending`)).some((o) => o.id === oid) : false; const inOld = (await api(`/items/${srcItem}/offers?view=pending`)).some((o) => o.id === oid);
+  const toast = await ev(`document.querySelector('.toast')?.innerText.replace(/\\n/g,' ')`);
+  return pinned && prefill.length > 1 && q === prefill && created && inNew && !inOld && /Undo/.test(toast || '') && /Open list/.test(toast || '') ? `prefilled "${prefill}", created "${name}", offer moved; toast: ${toast}` : `FAIL pinned=${pinned} prefill="${prefill}" created=${!!created} inNew=${inNew} inOld=${inOld} toast=${toast}`; });
+await step('New list: duplicate name and empty name show an error and keep the sheet open (nothing created)', async () => {
+  await goto('#/inbox'); await sleep(900); const n0 = (await api('/items-lite')).length; await tap('.offer [data-move]'); await sleep(800); await tap('#sheet [data-newlist]'); await sleep(700);
+  const dup = (await api('/items-lite'))[0].name;
+  await ev(`(()=>{const i=document.getElementById('nl-name'); i.value=${JSON.stringify(dup)}; i.dispatchEvent(new Event('input',{bubbles:true})); return 1})()`); await tap('#sheet [data-go=keep]'); await sleep(900);
+  const err = await ev(`(()=>{const e=document.getElementById('nl-err'); return e && !e.hidden ? e.innerText : ''})()`), open = await ev(`!!document.getElementById('sheet')`);
+  await ev(`(()=>{const i=document.getElementById('nl-name'); i.value=''; i.dispatchEvent(new Event('input',{bubbles:true})); return 1})()`); await tap('#sheet [data-go=keep]'); await sleep(500);
+  const err2 = await ev(`document.getElementById('nl-err').innerText`); const n1 = (await api('/items-lite')).length;
+  await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`);
+  return /already exists/.test(err) && open && /name/i.test(err2) && n1 === n0 ? 'duplicate + empty rejected, sheet stayed open, no item created' : `FAIL err="${err}" open=${open} err2="${err2}" items ${n0}->${n1}`; });
+await step('Sorting: tap the sort control, order changes server-side, persists across reload, survives pull-to-refresh, reset works', async () => {
+  const it = (await api('/overview?range=24h')).items.filter((i) => i.counts.pending > 8).sort((a, b) => b.counts.pending - a.counts.pending)[0]; await goto(`#/item/${it.id}/pending`); await sleep(900);
+  const prices = () => ev(`[...document.querySelectorAll('.offer .pr')].map(e=>parseFloat(e.innerText.replace(/\\s/g,'').replace(',','.'))).filter(n=>!isNaN(n))`);
+  const asc = (a) => a.every((v, i) => i === 0 || v >= a[i - 1]);
+  const label0 = await ev(`document.getElementById('sort-b').innerText`);
+  await tap('#sort-b'); await sleep(500); await tap('#sheet [data-k=price_asc]'); await sleep(1200);
+  const p1 = await prices(), label1 = await ev(`document.getElementById('sort-b').innerText`);
+  await goto(`#/item/${it.id}/pending`); await sleep(900); const p2 = await prices();
+  await ev('window.scrollTo(0,0)'); await swipe(200, 150, 200, 470, 400, 12); await sleep(1500); const p3 = await prices();
+  await tap('#sort-b'); await sleep(500); await tap('#sheet [data-reset]'); await sleep(1200); const label2 = await ev(`document.getElementById('sort-b').innerText`);
+  return p1.length > 3 && asc(p1) && asc(p2) && asc(p3) && /Price/.test(label1) && /Newest/.test(label0) && /Newest/.test(label2) ? `${p1.length} cards ascending (${p1.slice(0, 4).join(', ')}…), same after reload and pull-to-refresh, reset -> ${label2}` : `FAIL asc=${asc(p1)}/${asc(p2)}/${asc(p3)} labels=${label0}|${label1}|${label2} n=${p1.length}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

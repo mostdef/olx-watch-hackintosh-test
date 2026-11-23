@@ -1,6 +1,7 @@
 import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
 import { suggestListName, categoryOf } from './suggest.js';
+import { sortsFor, sortShort, sortStore, normalizeSort, DEFAULT_SORT } from './sorts.js';
 import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
 const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
 const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
@@ -72,6 +73,14 @@ function toast(msg, err, action, link) {
   if (action) { const b = document.createElement('button'); b.className = 'btn sm'; b.textContent = action.label; b.onclick = async () => { b.disabled = true; t.remove(); try { await action.fn(); } catch (e) { toast(e.message, true); } }; t.append(b); }
   $('#toasts').append(t); setTimeout(() => t.remove(), action || link ? 9000 : 4500);
 }
+const sorts = sortStore();
+/** Compact sort sheet shared by every list. onPick(key) / onReset(). `ctx` = { yearCap, itemOnly }. */
+function openSortSheet({ current, ctx, onPick, onReset, title = 'Sort by' }) {
+  const opts = sortsFor(ctx);
+  const sh = openSheet(title, `<div class="sortlist">${opts.map((o) => `<button type="button" class="srow ${o.key === current ? 'on' : ''}" data-k="${o.key}"><span class="sr-t"><b>${esc(o.label)}</b>${o.hint ? `<small>${esc(o.hint)}</small>` : ''}</span><span class="sr-c">${o.key === current ? '✓' : ''}</span></button>`).join('')}</div><button type="button" class="btn sm" data-reset style="margin-top:12px" ${current === DEFAULT_SORT ? 'disabled' : ''}>Reset to default (${esc(sortShort(DEFAULT_SORT))})</button>`);
+  sh.querySelector('.sheet-b').onclick = (e) => { const k = e.target.closest('[data-k]')?.dataset.k; if (k) { closeSheet(); onPick(k); } else if (e.target.closest('[data-reset]')) { closeSheet(); onReset(); } };
+}
+const sortBtn = (key, id = 'sort-b') => `<button type="button" class="btn sm sortb" id="${id}" aria-label="Sort: ${esc(sortShort(key))}" title="Sort order">⇅ ${esc(sortShort(key))}</button>`;
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 function openSheet(title, bodyHtml) {
   closeSheet(); const s = document.createElement('div'); s.id = 'sheet';
@@ -306,8 +315,10 @@ async function viewItem(id, tab) {
   tab = tab || store.get('tab', 'pending');
   app.innerHTML = '<div class="skeleton" style="height:420px"></div>';
   let showLines = store.get('lines', '1') === '1', showAvg = true, showMin = true, shown = PAGE;
+  const sortScope = `item.${id}.${tab}`; let sortKey = normalizeSort(sorts.get(sortScope) ?? DEFAULT_SORT, { yearCap: true }), yearCap = true;
   const load = async (fresh = false) => {
-    const [d, offersRaw] = await Promise.all([api(`/items/${id}?range=${range}`, { fresh: !!fresh }), api(`/items/${id}/offers?view=${tab}&limit=200`, { fresh: !!fresh })]);
+    const [d, offersRaw] = await Promise.all([api(`/items/${id}?range=${range}`, { fresh: !!fresh }), api(`/items/${id}/offers?view=${tab}&limit=200&sort=${sortKey}`, { fresh: !!fresh })]);
+    yearCap = !!d.yearSupported; sortKey = normalizeSort(sortKey, { yearCap });
     const offers = ['pending', 'approved', 'rejected'].includes(tab) ? mergeWithQueue(offersRaw, tab, id, queue.list()) : offersRaw;   // unsent decisions win over the server's stale view
     const running = await refreshShell();
     render(d, offers);
@@ -342,7 +353,7 @@ async function viewItem(id, tab) {
         <div id="main"></div></div>
       <div class="panel"><div class="card-h"><h2>Price distribution · approved offers</h2><span class="muted" style="font-size:12px">box = middle 50 % · bar = median · dots = individual offers${it.baseline_at ? ' · opening snapshot ' + dt.format(Date.parse(it.baseline_at)) : ''}</span></div><div id="dist"></div></div>
       <div class="tabs" id="tabs">${[['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])].map(([k, l, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}<span class="c">${n}</span></button>`).join('')}
-        <div class="grow"></div>${tab === 'pending' && offers.length > 1 ? '<button class="btn sm no" id="rejall" style="align-self:center">Reject all pending</button>' : ''}</div>
+        <div class="grow"></div>${sortBtn(sortKey)}${tab === 'pending' && offers.length > 1 ? '<button class="btn sm no" id="rejall" style="align-self:center">Reject all pending</button>' : ''}</div>
       <div class="offers" id="offers">${listHtml(offers, tab, shown)}</div>
       <div class="panel"><div class="card-h"><h2>Recent scans</h2></div><table class="t"><tr><th>When</th><th>Status</th><th class="r">Pages</th><th class="r">Found</th><th class="r">New</th><th class="r">Price Δ</th><th class="r">Gone</th></tr>${d.runs.map((r) => `<tr><td>${ago(r.started_at)}</td><td><span class="tag ${r.status === 'ok' ? 'approved' : r.status === 'running' ? 'pending' : 'gone'}">${r.status}</span></td><td class="r mono">${r.pages}</td><td class="r mono">${r.found}</td><td class="r mono">${r.new_offers}</td><td class="r mono">${r.price_changes}</td><td class="r mono">${r.removed}</td></tr>`).join('') || '<tr><td colspan=7 class="muted">Never scanned.</td></tr>'}</table></div>
     </div>`;
@@ -364,6 +375,7 @@ async function viewItem(id, tab) {
     // merged sticky header: compact bar slides in once the big title has scrolled away (no layout jump: it is fixed)
     const bar = $('#ctx'), title = $('#itemtitle'); let io = null;
     if (bar && title && window.IntersectionObserver) { const h = (document.querySelector('header.top')?.offsetHeight || 52); io = new IntersectionObserver(([en]) => bar.classList.toggle('on', !en.isIntersecting && en.boundingClientRect.top < h), { rootMargin: `-${h + 4}px 0px 0px 0px` }); io.observe(title); onLeave(() => io.disconnect()); } else bar?.classList.add('on');
+    $('#sort-b').onclick = () => openSortSheet({ current: sortKey, ctx: { yearCap }, onPick: (k) => { sorts.set(sortScope, k); sortKey = k; shown = PAGE; load(); }, onReset: () => { sorts.reset(sortScope); sortKey = DEFAULT_SORT; shown = PAGE; load(); } });
     $('#ctx-r').onclick = () => doRefresh();
     $('#ib-scan').onclick = () => $('#scan').click();
     $('#ib-range').onclick = () => { const sh = openSheet('Time range', `<div class="chips">${RANGES.map(([k, l]) => `<button type="button" class="chip tog ${k === range ? 'on' : ''}" data-r="${k}">${l}</button>`).join('')}</div>`); sh.querySelector('.sheet-b').onclick = (ev) => { const r = ev.target.closest('[data-r]')?.dataset.r; if (r) { range = r; store.set('range', r); closeSheet(); load(); } }; };
@@ -429,20 +441,21 @@ async function viewInboxGrid() {
 /** Classic list view (bulk / desktop): sections per item, paginated. */
 async function viewInboxList() {
   app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
+  let isort = normalizeSort(sorts.get('inbox') ?? DEFAULT_SORT, { yearCap: false });
   const sum = await api('/inbox'); setPending(sum.total); refreshShell();
-  const lists = await Promise.all(sum.categories.map(async (c) => [{ id: c.id, name: c.name, pending: c.pending }, await api(`/items/${c.id}/offers?view=pending&limit=24`), { shown: 0 }]));
+  const lists = await Promise.all(sum.categories.map(async (c) => [{ id: c.id, name: c.name, pending: c.pending }, await api(`/items/${c.id}/offers?view=pending&limit=24&sort=${isort}`), { shown: 0 }]));
   const first = Math.max(4, Math.min(12, Math.floor(60 / Math.max(1, lists.length)))); // cap the initial DOM/images across all sections
   lists.forEach((l) => { l[2].shown = first; });
   const draw = () => {
     scrollOff?.(); scrollOff = null;
-    app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[0].pending, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div><div class="row"><button class="btn sm" id="rf" title="Refresh">↻</button><button class="btn sm" id="gv">Category view</button></div></div>
+    app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[0].pending, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div><div class="row">${sortBtn(isort, 'isort-b')}<button class="btn sm" id="rf" title="Refresh">↻</button><button class="btn sm" id="gv">Category view</button></div></div>
     ${lists.length ? ctxHtml(lists[0][0].name, 'Pending', lists[0][0].pending) : ''}
     ${lists.length ? lists.map(([it, offers, st]) => `<section data-sec="${it.id}"><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${it.pending}</span></h2></div><div class="offers" data-item="${it.id}">${offers.slice(0, st.shown).map((x, i) => offerCard(x, 'pending', i)).join('')}${moreBtn(Math.max(offers.length, it.pending) - st.shown)}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
     app.querySelectorAll('.offers[data-item]').forEach((g) => g.onclick = async (e) => {
       const entry = lists.find((l) => String(l[0].id) === g.dataset.item);
       if (e.target.closest('[data-more]')) {
         if (entry[2].shown + PAGE > entry[1].length && entry[0].pending > entry[1].length) {   // load the next page from the server
-          try { const more = await api(`/items/${entry[0].id}/offers?view=pending&limit=24&offset=${entry[1].length}`); const have = new Set(entry[1].map((x) => x.id)); for (const m of more) if (!have.has(m.id)) entry[1].push(m); } catch (er) { toast(er.message, true); }
+          try { const more = await api(`/items/${entry[0].id}/offers?view=pending&limit=24&offset=${entry[1].length}&sort=${isort}`); const have = new Set(entry[1].map((x) => x.id)); for (const m of more) if (!have.has(m.id)) entry[1].push(m); } catch (er) { toast(er.message, true); }
         }
         entry[2].shown += PAGE; draw(); return;
       }
@@ -456,6 +469,7 @@ async function viewInboxList() {
       toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
       setTimeout(draw, 180);
     });
+    $('#isort-b').onclick = () => openSortSheet({ current: isort, ctx: { yearCap: false }, onPick: (k) => { sorts.set('inbox', k); viewRoute(); }, onReset: () => { sorts.reset('inbox'); viewRoute(); } });
     $('#gv').onclick = () => { store.set('inbox', 'grid'); viewRoute(); }; $('#rf').onclick = () => doRefresh();
     // sticky context bar follows the section at the top of the screen
     const ctx = $('#ctx'); if (ctx) {
@@ -469,7 +483,7 @@ async function viewInboxList() {
     }
   };
   draw();
-  setRefresher(async () => { const s2 = await api('/inbox', { fresh: true }); const fresh = await Promise.all(s2.categories.map(async (c) => [c, await api(`/items/${c.id}/offers?view=pending&limit=24`, { fresh: true })])); const q = queue.list(); lists.length = 0; for (const [c, o] of fresh) lists.push([{ id: c.id, name: c.name, pending: c.pending }, mergeWithQueue(o, 'pending', c.id, q), { shown: first }]); setPending(s2.total); draw(); });
+  setRefresher(async () => { const s2 = await api('/inbox', { fresh: true }); const fresh = await Promise.all(s2.categories.map(async (c) => [c, await api(`/items/${c.id}/offers?view=pending&limit=24&sort=${isort}`, { fresh: true })])); const q = queue.list(); lists.length = 0; for (const [c, o] of fresh) lists.push([{ id: c.id, name: c.name, pending: c.pending }, mergeWithQueue(o, 'pending', c.id, q), { shown: first }]); setPending(s2.total); draw(); });
 }
 
 /* ---------- offer page ---------- */
@@ -519,7 +533,7 @@ async function apiList(path) { const r = await fetch('/api' + path); if (!r.ok) 
 async function viewArchive() {
   app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
   const [items, st] = await Promise.all([api('/items-lite'), api('/archive/status')]); refreshShell();
-  const f = { item: store.get('arc.item', ''), state: store.get('arc.state', ''), q: '', sort: store.get('arc.sort', 'new') }; let list = [], total = 0, busy = false;
+  const f = { item: store.get('arc.item', ''), state: store.get('arc.state', ''), q: '', sort: normalizeSort(sorts.get('archive') ?? 'new', { yearCap: true, itemOnly: false }) }; let list = [], total = 0, busy = false;
   const q = (off) => `/archive?limit=24&offset=${off}&sort=${f.sort}${f.item ? '&item=' + f.item : ''}${f.state ? '&state=' + f.state : ''}${f.q ? '&q=' + encodeURIComponent(f.q) : ''}`;
   const card = (o, i) => {
     const src = o.photo ? `/thumbs/${stemOf(o.photo)}.jpg` : (o.remote || '').replace(/;s=\d+x\d+/, ';s=480x360');
@@ -535,12 +549,12 @@ async function viewArchive() {
   const load = async (more = false) => { if (busy) return; busy = true; try { const r = await apiList(q(more ? list.length : 0)); list = more ? list.concat(r.list) : r.list; total = r.total; draw(); } catch (e) { toast(e.message, true); } busy = false; };
   app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Archive</h1><div class="muted">${st.approved} approved · ${st.complete} saved copies on this Mac (kept forever${st.archived > st.approved ? `, incl. ${st.archived - st.approved} from offers you un-approved later` : ''})${st.incomplete ? ` · <span style="color:var(--amber)">${st.incomplete} still saving</span>` : ''} · showing <span id="arc-n"></span></div></div></div>
     <div class="arcbar"><input id="arc-q" type="search" placeholder="Search title, description, place…"><select id="arc-item"><option value="">All items</option>${items.map((i) => `<option value="${i.id}" ${String(i.id) === f.item ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select>
-      <select id="arc-sort">${[['new', 'Newest approved'], ['price', 'Price ↑'], ['last', 'Price ↓'], ['drop', 'Biggest price drop']].map(([k, l]) => `<option value="${k}" ${k === f.sort ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      ${sortBtn(f.sort, 'arc-sort')}
       <div class="seg" id="arc-state">${[['', 'All'], ['active', 'Active'], ['gone', 'Gone']].map(([k, l]) => `<button data-s="${k}" class="${k === f.state ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="offers" id="arc-grid"></div></div>`;
   let tm; $('#arc-q').oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { f.q = e.target.value.trim(); load(); }, 250); };
   $('#arc-item').onchange = (e) => { f.item = e.target.value; store.set('arc.item', f.item); load(); };
-  $('#arc-sort').onchange = (e) => { f.sort = e.target.value; store.set('arc.sort', f.sort); load(); };
+  $('#arc-sort').onclick = () => openSortSheet({ current: f.sort, ctx: { yearCap: true, itemOnly: false }, onPick: (k) => { f.sort = k; sorts.set('archive', k); $('#arc-sort').innerHTML = '⇅ ' + sortShort(k); load(); }, onReset: () => { f.sort = DEFAULT_SORT; sorts.reset('archive'); $('#arc-sort').innerHTML = '⇅ ' + sortShort(DEFAULT_SORT); load(); } });
   $('#arc-state').onclick = (e) => { const b = e.target.closest('[data-s]'); if (!b) return; f.state = b.dataset.s; store.set('arc.state', f.state); app.querySelectorAll('#arc-state button').forEach((x) => x.classList.toggle('on', x === b)); load(); };
   $('#arc-grid').onclick = (e) => { if (e.target.closest('#arc-more')) load(true); };
   await load();
@@ -656,7 +670,7 @@ async function viewRoute() {
     else if (a === 'item' && b && c === 'edit') await viewWizard({ app, api, esc, money, toast, $ }, +b);
     else if (a === 'item' && b) await viewItem(+b, c);
     else if (a === 'offer' && b) await viewOffer(b);
-    else if (a === 'inbox' && b === 'deck') await viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump }, c || 'all');
+    else if (a === 'inbox' && b === 'deck') await viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump, sorts, openSortSheet }, c || 'all');
     else if (a === 'inbox') await viewInbox();
     else if (a === 'archive') await viewArchive();
     else if (a === 'settings') await viewSettings();

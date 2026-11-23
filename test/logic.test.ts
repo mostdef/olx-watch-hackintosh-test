@@ -131,7 +131,7 @@ test('scrapeItem: stores filtered offers, caps pages, flags partial', async () =
   assert.match(urls[1], /page=2/);
   assert.equal(s.status, 'partial'); // 3 pages exist, cap 2 => cannot detect removals
   assert.ok(s.found > 0 && s.found === s.newOffers);
-  assert.equal((db.prepare('SELECT COUNT(*) c FROM offer_items WHERE status='pending'').get() as any).c, s.found);
+  assert.equal((db.prepare("SELECT COUNT(*) c FROM offer_items WHERE status='pending'").get() as any).c, s.found);
   const again = await scrapeItem(db, client, 1, { photos: false });
   assert.equal(again.newOffers, 0);
   assert.equal(again.removed, 0);

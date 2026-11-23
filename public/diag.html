@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#070a10"><title>olx·watch diagnostics</title>
+<style>:root{color-scheme:dark}body{margin:0;background:#070a10;color:#e6ecf7;font:15px/1.5 -apple-system,system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px 40px}h1{font-size:20px}code,.m{font-family:ui-monospace,Menlo,monospace}
+.r{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #1c2536}.ok{color:#7dffb2}.bad{color:#ff6b81}.wait{color:#ffc46b}button{font:600 15px inherit;font-family:inherit;color:#5ee0ff;background:rgba(94,224,255,.12);border:1px solid rgba(94,224,255,.5);border-radius:10px;padding:10px 18px;margin:10px 8px 0 0}pre{background:#0d121b;border:1px solid #1c2536;border-radius:10px;padding:10px;white-space:pre-wrap;font-size:12px}</style></head><body>
+<h1>Connection diagnostics</h1><p style="color:#8393ad">Downloads test files of growing size from your Mac, one after another (15 s limit each). Run it on Wi-Fi and on mobile data and compare. Tap Copy and send me the result.</p>
+<div id="rows"></div><button id="go">Run again</button><button id="cp">Copy result</button><pre id="info"></pre><a href="/" style="color:#5ee0ff">← back to the app</a>
+<script>
+var T=[['5 KB','/api/diag/payload?kb=5'],['50 KB','/api/diag/payload?kb=50'],['200 KB','/api/diag/payload?kb=200'],['1 MB','/api/diag/payload?kb=1024'],['style.css','/style.css'],['app.js','/app.js'],['chart.js','/chart.js']];
+var out=[];function row(l,html,c){var d=document.createElement('div');d.className='r';d.innerHTML='<span>'+l+'</span><span class="m '+c+'">'+html+'</span>';document.getElementById('rows').appendChild(d);return d}
+async function one(label,url){var d=row(label,'loading…','wait'),t0=performance.now(),ctl=new AbortController(),to=setTimeout(function(){ctl.abort()},15000);
+  try{var r=await fetch(url+(url.indexOf('?')>0?'&':'?')+'n='+Date.now(),{cache:'no-store',signal:ctl.signal});var b=await r.arrayBuffer();clearTimeout(to);var ms=Math.round(performance.now()-t0);
+    var ok=r.ok;var enc=r.headers.get('content-encoding')||'none';var res='HTTP '+r.status+' · '+Math.round(b.byteLength/1024*10)/10+' KB (decoded) · '+ms+' ms · enc '+enc;d.lastChild.className='m '+(ok?'ok':'bad');d.lastChild.textContent=(ok?'PASS ':'FAIL ')+res;out.push(label+': '+(ok?'PASS ':'FAIL ')+res)}
+  catch(e){clearTimeout(to);var ms=Math.round(performance.now()-t0);d.lastChild.className='m bad';d.lastChild.textContent='FAIL '+(e.name==='AbortError'?'stalled (no complete answer in 15 s)':e.message)+' · '+ms+' ms';out.push(label+': FAIL '+(e.name==='AbortError'?'stalled >15s':e.message))}}
+async function run(){document.getElementById('rows').innerHTML='';out=[];var n=navigator,c=n.connection||{};
+  var info=['time: '+new Date().toISOString(),'url: '+location.href,'ua: '+n.userAgent,'online: '+n.onLine,'connection: '+(c.effectiveType||'?')+' type='+(c.type||'?')+' downlink='+(c.downlink||'?')+' rtt='+(c.rtt||'?'),'standalone: '+(n.standalone===true||matchMedia('(display-mode: standalone)').matches)];
+  for(var i=0;i<T.length;i++){await one(T[i][0],T[i][1])}
+  try{var e=performance.getEntriesByType('resource').filter(function(x){return x.name.indexOf('/api/diag')>0})[0];if(e)info.push('protocol: '+e.nextHopProtocol)}catch(_){}
+  try{var h=await (await fetch('/healthz',{cache:'no-store'})).json();info.push('server: up '+h.uptime_s+'s, loop lag '+h.loop.now_ms+' ms')}catch(e){info.push('server healthz: FAILED '+e.message)}
+  document.getElementById('info').textContent=info.concat(out).join('\n')}
+document.getElementById('go').onclick=run;document.getElementById('cp').onclick=function(){navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('info').textContent)};run();
+</script></body></html>

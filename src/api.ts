@@ -1,5 +1,9 @@
 import { Hono } from 'hono';
 import { readFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { gzip, brotliCompress, constants } from 'node:zlib';
+import { promisify } from 'node:util';
+import { readdirSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import { type DB, PHOTO_DIR, nowIso } from './db.ts';
 import { setDecision, flagOutOfScope, type Decision } from './core/ingest.ts';
@@ -14,6 +18,8 @@ import { schedulerState } from './scheduler.ts';
 import { ensureThumb, THUMB_DIR } from './photos.ts';
 import { health, healthReport } from './health.ts';
 import { log } from './log.ts';
+import { pendingCount } from './core/alerts.ts';
+import { getPushConfig, pushStatus, saveSubscription, removeSubscription, sendTestPush, validateSubscription, type PushDeps } from './push/service.ts';
 import { getMailConfig, type MailConfig } from './mail/config.ts';
 import { mailStatus } from './mail/service.ts';
 import { buildDigest, parseSince, renderDigestHtml } from './core/digest.ts';
@@ -45,7 +51,7 @@ const offerRow = (r: any) => ({
   photos_local: undefined, photos_remote: undefined,
 });
 
-export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMailConfig()) {
+export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMailConfig(), push: PushDeps = { cfg: getPushConfig() }) {
   const app = new Hono();
 
   // request timing: log anything slower than 1 s; hard 25 s ceiling so a stuck handler can't hang a client forever
@@ -94,7 +100,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const changes = recentChanges(db, since == null ? null : new Date(since).toISOString(), 40);
     const stats = {
       items: items.length,
-      pending: items.reduce((a, i) => a + i.counts.pending, 0),
+      pending: pendingCount(db),
       active_approved: items.reduce((a, i) => a + i.counts.active_approved, 0),
       drops: changes.filter((x) => x.delta < 0).length,
       rises: changes.filter((x) => x.delta > 0).length,
@@ -119,6 +125,23 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       return c.json({ since: d.since, generated_at: d.generated_at, count: d.totals.new_offers, offers: d.items.flatMap((i) => i.new_offers.map((o) => ({ ...o, item_id: i.id, item_name: i.name }))) });
     } catch (e) { return c.json({ error: (e as Error).message }, 400); }
   });
+
+  // connection diagnostics: incompressible test payloads of a chosen size (see /diag.html)
+  app.get('/api/diag/payload', (c) => {
+    const kb = Math.max(1, Math.min(2048, Number(c.req.query('kb')) || 5));
+    return new Response(randomBytes(kb * 1024), { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-encoding': 'identity' } });
+  });
+
+  // badge / inbox number: pending offers awaiting review (identical to the Inbox count)
+  app.get('/api/badge', (c) => c.json({ count: pendingCount(db) }));
+  app.get('/api/push/status', (c) => c.json(pushStatus(db, push.cfg)));
+  app.post('/api/push/subscribe', async (c) => {
+    if (!push.cfg.configured) return c.json({ error: 'push is not configured on the server' }, 503);
+    try { saveSubscription(db, validateSubscription((await c.req.json()).subscription), c.req.header('user-agent') ?? ''); return c.json({ ok: true }); }
+    catch (e) { return c.json({ error: (e as Error).message }, 400); }
+  });
+  app.post('/api/push/unsubscribe', async (c) => c.json({ ok: removeSubscription(db, String((await c.req.json().catch(() => ({}))).endpoint ?? '')) }));
+  app.post('/api/push/test', async (c) => { const r = await sendTestPush(db, push); return c.json(r, r.ok ? 200 : 502); });
 
   app.get('/api/status', (c) => c.json({ ...schedulerState(db), mail: mailStatus(db, mailCfg) }));
 
@@ -304,18 +327,52 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     return new Response(await readFile(out), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } });
   });
 
-  // static UI
+  // service worker: version = hash of the shipped UI files, so any change installs a new worker and drops old caches
+  const KILL_SW = `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',(e)=>e.waitUntil((async()=>{for(const k of await caches.keys())await caches.delete(k);await self.registration.unregister();for(const c of await self.clients.matchAll({type:'window'}))c.navigate(c.url);})()));`;
+  app.get('/sw.js', async (c) => {
+    // kill switch: SW_KILL=1 in the environment (or /sw.js?kill) serves a worker that deletes all caches and unregisters itself
+    if (process.env.SW_KILL === '1' || c.req.query('kill') !== undefined) return new Response(KILL_SW, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache, max-age=0' } });
+    const body = (await readFile(resolve('public/sw.js'), 'utf8')).replaceAll('__VERSION__', uiVersion());
+    return new Response(body, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache, max-age=0', 'service-worker-allowed': '/' } });
+  });
+
+  // static UI: compressed + validated (ETag) so a revisit over a slow link costs a few 304s instead of ~100 KB of source
   const PUB = resolve('public');
   app.get('*', async (c) => {
     const p = c.req.path === '/' ? '/index.html' : c.req.path;
     const abs = resolve(join(PUB, normalize(p)));
-    if (!abs.startsWith(PUB)) return c.text('forbidden', 403);
-    try {
-      return new Response(await readFile(abs), { headers: { 'content-type': MIME[extname(abs)] ?? 'application/octet-stream', 'cache-control': 'no-cache' } });
-    } catch { return c.text('not found', 404); }
+    if (!abs.startsWith(PUB + '/')) return c.text('forbidden', 403);
+    return serveStatic(abs, c.req.header('accept-encoding') ?? '', c.req.header('if-none-match') ?? '');
   });
   return app;
 }
 
 void THUMB_DIR;
-const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2' };
+const gz = promisify(gzip), br = promisify(brotliCompress);
+const COMPRESSIBLE = /\.(html|js|css|svg|webmanifest|json)$/;
+const staticCache = new Map<string, { sig: string; raw: Buffer; gz?: Buffer; br?: Buffer }>();
+async function serveStatic(abs: string, acceptEnc: string, inm: string): Promise<Response> {
+  let st; try { st = statSync(abs); if (!st.isFile()) throw new Error('x'); } catch { return new Response('not found', { status: 404 }); }
+  const sig = `${st.size}-${Math.round(st.mtimeMs)}`, etag = `"${sig}"`;
+  const headers: Record<string, string> = { 'content-type': MIME[extname(abs)] ?? 'application/octet-stream', 'cache-control': 'no-cache', etag, vary: 'Accept-Encoding' };
+  if (inm === etag || inm === `W/${etag}`) return new Response(null, { status: 304, headers });
+  let e = staticCache.get(abs);
+  if (!e || e.sig !== sig) { e = { sig, raw: await readFile(abs) }; staticCache.set(abs, e); }
+  let body = e.raw;
+  if (COMPRESSIBLE.test(abs) && e.raw.length > 512) {
+    if (/\bbr\b/.test(acceptEnc)) { e.br ??= await br(e.raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }); body = e.br; headers['content-encoding'] = 'br'; }
+    else if (/\bgzip\b/.test(acceptEnc)) { e.gz ??= await gz(e.raw); body = e.gz; headers['content-encoding'] = 'gzip'; }
+  }
+  return new Response(body as unknown as BodyInit, { headers });
+}
+
+let verCache: { at: number; v: string } | null = null;
+function uiVersion(): string {
+  if (verCache && Date.now() - verCache.at < 3000) return verCache.v;
+  const h = createHash('sha1');
+  const walk = (d: string) => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) { const p = `${d}/${e.name}`; if (e.isDirectory()) walk(p); else if (e.name !== 'sw.js') { const st = statSync(p); h.update(`${p}:${st.size}:${Math.round(st.mtimeMs)}`); } } };
+  walk(resolve('public'));
+  verCache = { at: Date.now(), v: h.digest('hex').slice(0, 10) };
+  return verCache.v;
+}
+const MIME: Record<string, string> = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2' };

@@ -87,6 +87,26 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
   message TEXT
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  user_agent TEXT,
+  created_at TEXT NOT NULL,
+  last_ok_at TEXT,
+  fail_count INTEGER NOT NULL DEFAULT 0
+);
+-- push channel's own cursor/throttle bookkeeping (email uses mail_log); same rules, separate state
+CREATE TABLE IF NOT EXISTS push_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('alert','digest','test')),
+  item_id INTEGER, day TEXT,
+  created_at TEXT NOT NULL, since TEXT, until TEXT,
+  offer_count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,            -- sent | failed | skipped
+  delivered INTEGER NOT NULL DEFAULT 0, error TEXT
+);
 CREATE TABLE IF NOT EXISTS mail_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL CHECK (kind IN ('digest','alert','test')),

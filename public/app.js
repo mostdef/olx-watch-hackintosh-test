@@ -1,6 +1,7 @@
 import { lineChart, boxPlot } from './chart.js';
-import { viewWizard } from './wizard.js';
+const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
 
+window.__olxw = 1; // tells the inline loader that the app script is running
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -28,7 +29,9 @@ const store = {
 let range = store.get('range', '30d');
 
 async function api(path, opts) {
-  const r = await fetch('/api' + path, opts && opts.body ? { method: 'POST', headers: { 'content-type': 'application/json' }, ...opts, body: JSON.stringify(opts.body) } : opts);
+  let r;
+  try { r = await fetch('/api' + path, opts && opts.body ? { method: 'POST', headers: { 'content-type': 'application/json' }, ...opts, body: JSON.stringify(opts.body) } : opts); }
+  catch (e) { throw Object.assign(new Error('Can’t reach your Mac'), { offline: true }); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok && r.status !== 202) throw Object.assign(new Error(j.error || j.reason || r.statusText), { status: r.status, body: j });
   return j;
@@ -54,7 +57,12 @@ function mailBit(m) {
   if (m.last?.status === 'failed') return ` · <span style="color:var(--red)" title="${esc(m.last.error || '')}">✉ last ${m.last.kind} FAILED</span>`;
   return m.last_sent ? ` · ✉ ${m.last_sent.kind} sent ${ago(m.last_sent.sent_at)}` : ' · ✉ ready';
 }
-function setPending(n) { const p = $('#nav-pending'); p.hidden = !n; p.textContent = n; }
+function setPending(n) {
+  for (const id of ['#nav-pending', '#tab-pending']) { const p = $(id); if (p) { p.hidden = !n; p.textContent = n > 99 ? '99+' : n; } }
+  try { if (n > 0) navigator.setAppBadge?.(n); else navigator.clearAppBadge?.(); } catch { /* Badging API is optional */ }
+}
+/** Badge = pending offers awaiting review = the Inbox number (server-side single definition). */
+async function refreshBadge() { try { setPending((await api('/badge')).count); } catch { /* offline: keep last value */ } }
 
 /* ---------- views ---------- */
 async function viewDashboard() {
@@ -204,6 +212,7 @@ async function decisionClick(e, itemId, reload) {
     card.classList.add('leaving');
     setTimeout(() => reload(), 260);
     toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
+    refreshBadge();
   } catch (er) { toast(er.message, true); b.disabled = false; }
 }
 
@@ -269,25 +278,104 @@ async function viewOffer(id) {
   if (photos.length) { setPhoto(0); $('#gt').onclick = (e) => { const i = e.target.closest('[data-i]')?.dataset.i; if (i != null) setPhoto(+i); }; $('#gm .l').onclick = () => setPhoto(cur - 1); $('#gm .r').onclick = () => setPhoto(cur + 1); }
   const pts = priced.map((h) => [Date.parse(h.t), h.price]);
   charts.push(lineChart($('#ph'), { id: 'ph', height: 260, yFmt: (v) => money(v), tMax: gone ? undefined : Date.now(), markers: d.baselines.map((b) => ({ t: Date.parse(b), label: 'opening snapshot' })), series: [{ key: 'p', label: 'Price', color: '#5ee0ff', width: 2.4, step: true, glow: true, area: true, dots: pts.length < 40, points: pts, endAt: gone ? undefined : Date.now() }], empty: 'No priced observations' }));
-  app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => { const b = e.target.closest('[data-d]'); if (!b) return; api(`/items/${g.dataset.item}/offers/${id}/decision`, { method: 'POST', body: { status: b.dataset.d } }).then(() => { toast('Updated'); viewOffer(id); }).catch((er) => toast(er.message, true)); });
+  app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => { const b = e.target.closest('[data-d]'); if (!b) return; api(`/items/${g.dataset.item}/offers/${id}/decision`, { method: 'POST', body: { status: b.dataset.d } }).then(() => { toast('Updated'); refreshBadge(); viewOffer(id); }).catch((er) => toast(er.message, true)); });
 }
+
+/* ---------- settings: install + notifications ---------- */
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const b64 = (s) => { const p = '='.repeat((4 - (s.length % 4)) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
+const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error('service worker not ready')), 4000))]);
+
+async function pushState() {
+  const st = await api('/push/status').catch(() => null);
+  const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  if (!supported) return { k: isIOS && !isStandalone() ? 'needs-install' : 'unsupported', st };
+  if (!st?.configured) return { k: 'server-off', st };
+  if (Notification.permission === 'denied') return { k: 'denied', st };
+  try { const sub = await (await swReady()).pushManager.getSubscription(); if (sub && Notification.permission === 'granted') return { k: 'enabled', st, sub }; } catch { return { k: 'no-sw', st }; }
+  return { k: 'ready', st };
+}
+async function enablePush(st) {
+  const perm = await Notification.requestPermission();           // must run inside the tap handler
+  if (perm !== 'granted') throw new Error('Permission was not granted');
+  const reg = await swReady();
+  const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(st.public_key) }));
+  await api('/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+}
+async function resubscribe() { try { const st = await api('/push/status'); if (st.configured && Notification.permission === 'granted') await enablePush(st); } catch { /* user can re-enable in Settings */ } }
+
+async function viewSettings() {
+  app.innerHTML = '<div class="skeleton" style="height:260px"></div>';
+  const [ps, status, badge] = await Promise.all([pushState(), api('/status'), api('/badge')]);
+  refreshShell();
+  const msg = {
+    'needs-install': ['warn', 'Not installed to the Home Screen', 'On iPhone, notifications and the icon badge only work for the installed app. Install it first (steps below), open it from the Home Screen icon, then come back here.'],
+    unsupported: ['bad', 'Not supported in this browser', 'This browser has no Web Push support.'],
+    'server-off': ['warn', 'Not configured on the server', 'Run <code>npm run push:keys</code> on the Mac and restart the server. Everything else keeps working without it.'],
+    denied: ['bad', 'Permission denied', 'Notifications are blocked for this app. iPhone: Settings → Notifications → olx·watch → Allow Notifications (or delete the app, add it to the Home Screen again, and re-enable).'],
+    'no-sw': ['warn', 'Background worker not ready', 'Reload the app once and try again.'],
+    ready: ['warn', 'Off', 'Tap the button to allow notifications on this device.'],
+    enabled: ['ok', 'Enabled on this device', 'You get one notification per scan with new offers (same mute and throttle rules as email) and the icon badge follows the Inbox.'],
+  }[ps.k];
+  app.innerHTML = `<div class="stack sett fade"><div><h1>Settings</h1><div class="muted">Install, badge and notifications</div></div>
+    <div class="panel"><h2>Notifications</h2>
+      <div class="state ${msg[0]}"><i></i>${msg[1]}</div><p class="muted" style="margin:.5em 0 12px">${msg[2]}</p>
+      <div class="row">${ps.k === 'ready' ? '<button class="btn primary" id="p-on">Enable notifications</button>' : ''}${ps.k === 'enabled' ? '<button class="btn primary" id="p-test">Send test notification</button><button class="btn" id="p-off">Disable on this device</button>' : ''}</div>
+      <p class="muted" style="font-size:12px;margin-top:12px">${ps.st ? `${ps.st.subscriptions} device(s) subscribed · alerts ${ps.st.alerts_enabled ? 'on' : 'off'} · daily digest push ${ps.st.digest_enabled ? 'on' : 'off'}` : ''}</p></div>
+    <div class="panel"><h2>Home-screen badge</h2>
+      <div class="state ${'setAppBadge' in navigator ? 'ok' : 'warn'}"><i></i>${'setAppBadge' in navigator ? 'Badge API available' : 'Badge API not available here'}</div>
+      <p class="muted" style="margin:.5em 0 0">The badge shows the number of offers waiting for review (currently <b class="mono">${badge.count}</b>) — the same number as the Inbox. It updates when you open the app, after each approve/reject and, with notifications on, when new offers arrive while the app is closed.</p></div>
+    <div class="panel"><h2>Install on iPhone</h2><ol><li>Open this address in <b>Safari</b> (over Tailscale).</li><li>Tap <b>Share</b> <span class="mono">⎙</span> → <b>Add to Home Screen</b> → Add.</li><li>Open olx·watch from the new Home Screen icon (not from Safari).</li><li>Come back to Settings → <b>Enable notifications</b> and allow.</li></ol>
+      <div class="state ${isStandalone() ? 'ok' : 'warn'}"><i></i>${isStandalone() ? 'Running as installed app' : 'Running in the browser'}</div></div>
+    <div class="panel"><h2>Email</h2><div class="state ${status.mail.configured ? 'ok' : 'warn'}"><i></i>${status.mail.configured ? 'Configured' : 'Not configured (set RESEND_* in .env)'}</div></div></div>`;
+  $('#p-on')?.addEventListener('click', async (e) => { e.target.disabled = true; try { await enablePush(ps.st); toast('Notifications enabled'); } catch (er) { toast(er.message, true); } viewSettings(); });
+  $('#p-test')?.addEventListener('click', async (e) => { e.target.disabled = true; try { const r = await api('/push/test', { method: 'POST', body: {} }); toast(`Test sent to ${r.sent} device(s)`); } catch (er) { toast(er.message, true); } e.target.disabled = false; });
+  $('#p-off')?.addEventListener('click', async () => { try { const sub = ps.sub; await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); toast('Notifications disabled on this device'); } catch (er) { toast(er.message, true); } viewSettings(); });
+}
+
+/* ---------- service worker (strictly optional: the app never depends on it) + install hint ---------- */
+function setupPWA() {
+  try {
+    const off = new URLSearchParams(location.search).has('nosw') || store.get('nosw', '0') === '1';
+    if ('serviceWorker' in navigator) {
+      if (off) { navigator.serviceWorker.getRegistrations().then((rs) => Promise.all(rs.map((r) => r.unregister()))).then(() => caches?.keys()).then((ks) => Promise.all((ks || []).map((k) => caches.delete(k)))).catch(() => {}); }
+      else {
+        addEventListener('load', () => setTimeout(() => { navigator.serviceWorker.register('/sw.js').then((reg) => { document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); }); }).catch(() => {}); }, 1500));
+        navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.type === 'goto') location.href = e.data.url; if (e.data?.type === 'resubscribe') resubscribe(); });
+      }
+    }
+    addEventListener('focus', refreshBadge); document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBadge(); });
+    if (isIOS && !isStandalone() && store.get('hint', '') !== 'x') {
+      const h = $('#installhint'); h.innerHTML = '<div class="hint"><span>Install: tap <b>Share ⎙</b> → <b>Add to Home Screen</b> for the app icon, badge and notifications.</span><button type="button" id="hint-x">Dismiss</button></div>';
+      $('#hint-x').onclick = () => { store.set('hint', 'x'); h.innerHTML = ''; };
+    }
+  } catch { /* PWA features are optional */ }
+}
+setupPWA();
 
 /* ---------- router ---------- */
 async function viewRoute() {
   cleanup();
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b, c] = h.split('/');
-  document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === '' || a === 'item' ? 'dash' : '')));
+  document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === 'settings' ? 'settings' : a === '' || a === 'item' ? 'dash' : '')));
   try {
     if (a === 'new') await viewWizard({ app, api, esc, money, toast, $ });
     else if (a === 'item' && b && c === 'edit') await viewWizard({ app, api, esc, money, toast, $ }, +b);
     else if (a === 'item' && b) await viewItem(+b, c);
     else if (a === 'offer' && b) await viewOffer(b);
     else if (a === 'inbox') await viewInbox();
+    else if (a === 'settings') await viewSettings();
     else await viewDashboard();
-  } catch (e) { app.innerHTML = `<div class="empty-state">Something went wrong: ${esc(e.message)}</div>`; }
+  } catch (e) {
+    app.innerHTML = e.offline
+      ? `<div class="empty-state"><h2 style="margin-bottom:8px">Can’t reach your Mac</h2><p>Is the Mac awake and online, and is Tailscale connected on this phone?</p><button class="btn primary" id="retry">Retry</button></div>`
+      : `<div class="empty-state">Something went wrong: ${esc(e.message)}</div>`;
+    $('#retry')?.addEventListener('click', viewRoute);
+  }
   if (!location.hash.includes('/pending') || true) window.scrollTo({ top: 0 });
 }
 addEventListener('hashchange', viewRoute);
 viewRoute();
-api('/status').then(() => api('/overview?range=24h')).then((o) => setPending(o.stats.pending)).catch(() => {});
+refreshBadge();

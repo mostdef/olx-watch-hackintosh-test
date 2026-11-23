@@ -67,6 +67,15 @@ The server binds 127.0.0.1 only. To reach it from your phone, expose it inside y
 - **Watchdog** `scripts/watchdog.mjs` (launchd agent `local.olx-watch.watchdog`, every 60 s): probes `/healthz`; after 3 bad checks in a row (no answer, HTTP error, or loop lag > 5 s) it runs `launchctl kickstart -k gui/<uid>/local.olx-watch`, 2 min cooldown. Actions are logged to `data/watchdog.log`. Stop it with `launchctl bootout gui/$(id -u)/local.olx-watch.watchdog`.
 - `npm run loadtest -- http://localhost:PORT 45` runs a phone-like load (use a *copy* of the data dir on another port, never the production instance).
 
+## Install on the iPhone (PWA) + badge + push
+Open the tailnet URL in **Safari → Share → Add to Home Screen**, then open olx·watch from the new icon. In **Settings → Enable notifications** (must be a tap inside the installed app) and allow.
+The icon badge = number of offers waiting for review (the Inbox number); it refreshes when the app opens/gets focus, after each approve/reject, and — with notifications on — when a push arrives while the app is closed.
+Push (Web Push, iOS 16.4+): `npm run push:keys` writes `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`/`VAPID_SUBJECT` to `.env` (never printed), restart; subscriptions live in SQLite and dead ones (404/410) are pruned. Alerts use the **same batching, mute and throttle rules as email** (one push per item per scan; opening-snapshot and rejected offers never notify); optional daily digest push with `PUSH_DIGEST=1`. Every push shows a notification (iOS requirement); tapping it opens the item's pending list.
+The service worker is optional: the app renders without it (`/sw.js?kill` or `SW_KILL=1` serves a worker that removes itself and its caches; `?nosw=1` on the page does the same locally). `/diag.html` is a connection test page (downloads 5 KB … 1 MB payloads with timings) for debugging a flaky phone path. `npm run pwa:check` verifies manifest/worker/offline/stall behaviour in headless Chrome.
+
+## Development vs production
+Production runs from a separate git worktree (`~/olx-watch-release`, branch `release`) so half-finished edits are never live. Develop here (`npm run dev` serves a demo-data copy on :4800), commit, then `scripts/release.sh`: typecheck + tests → fast-forward `release` → restart → health check → automatic rollback if unhealthy. Data (`data/`) and `.env` stay in the dev tree and are shared by path.
+
 ## Photos & phone performance
 Lists never load full-size photos: every stored photo gets a ~480 px JPEG thumbnail (`data/thumbs/`, created when the photo is stored, backfilled at startup, or on first request via `/thumbs/<offer>/<n>.jpg`);
 cards use lazy-loaded, explicitly sized `<img>` tags; only the offer page gallery loads originals (current photo + the next one). Photos and thumbnails are served `immutable`.

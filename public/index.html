@@ -1,11 +1,36 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="boot">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+/* first bytes of the page: if the app script has not started within 6 s (stalled/slow transfer) say so, offer retry + diagnostics */
+setTimeout(function(){if(window.__olxw)return;document.documentElement.className='';var d=document.createElement('div');d.style.cssText='margin:16px 14px;padding:16px;border:1px solid #26334a;border-radius:12px;background:#0d121b;color:#e6ecf7;font:15px -apple-system,system-ui,sans-serif';d.innerHTML='<b>The app did not finish loading</b><p style="color:#8393ad;margin:.5em 0 1em">Part of the page did not arrive (slow or unstable connection to your Mac).</p><button onclick="location.reload()" style="font:600 15px -apple-system,sans-serif;color:#5ee0ff;background:#12303f;border:1px solid #2a7a96;border-radius:10px;padding:10px 18px">Retry</button> <a href="/diag.html" style="color:#5ee0ff;margin-left:12px">Run diagnostics</a>';(document.body||document.documentElement).appendChild(d)},6000);
+</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070a10">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="olx·watch">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
 <title>olx·watch</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0e14'/%3E%3Cpath d='M5 21l7-8 5 5 10-12' fill='none' stroke='%235ee0ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/style.css">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="alternate icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0e14'/%3E%3Cpath d='M5 21l7-8 5 5 10-12' fill='none' stroke='%235ee0ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+/* critical CSS: the page is dark and has its header even while (or if) /style.css is slow or fails */
+html{background:#070a10;color:#e6ecf7}body{margin:0;background:#070a10;font:14px/1.5 -apple-system,system-ui,sans-serif;min-height:100vh}
+.top{display:flex;align-items:center;gap:22px;padding:calc(12px + env(safe-area-inset-top)) 14px 12px;border-bottom:1px solid #1c2536}
+.brand{display:flex;align-items:center;gap:9px;color:#5ee0ff;font-weight:650;font-size:17px;text-decoration:none}.brand span{color:#e6ecf7}.brand em{font-style:normal;color:#5ee0ff}
+main{padding:20px 14px 90px}
+.boot #app{display:none}.boot nav,.boot .tabbar,.boot .status{visibility:hidden}#bootmsg{display:none;color:#8393ad;padding:28px 2px}.boot #bootmsg{display:block}
+.tabbar{display:none}
+</style>
+<link rel="stylesheet" href="/style.css" media="print" onload="this.media='all';document.documentElement.classList.remove('boot')" onerror="document.documentElement.classList.remove('boot')">
+<noscript><link rel="stylesheet" href="/style.css"></noscript>
+<link rel="modulepreload" href="/chart.js">
+<script>setTimeout(function(){document.documentElement.classList.remove('boot')},4000)</script>
 </head>
 <body>
 <div class="bg-glow" aria-hidden="true"></div>
@@ -14,12 +39,21 @@
   <nav>
     <a href="#/" data-nav="dash">Dashboard</a>
     <a href="#/inbox" data-nav="inbox">Inbox <span class="pill" id="nav-pending" hidden></span></a>
+    <a href="#/settings" data-nav="settings">Settings</a>
   </nav>
   <div class="grow"></div>
   <div id="status" class="status"></div>
 </header>
 <div id="banner"></div>
+<div id="installhint"></div>
 <main id="app"></main>
+<div id="bootmsg" style="padding:0 14px"><span id="bootmsg-t">Loading olx·watch…</span>
+<noscript>olx·watch needs JavaScript. Enable it in your browser settings.</noscript></div>
+<nav class="tabbar" aria-label="Main">
+  <a href="#/" data-nav="dash"><svg viewBox="0 0 24 24"><path d="M3 17l6-7 4 4 8-9"/></svg><span>Dashboard</span></a>
+  <a href="#/inbox" data-nav="inbox"><svg viewBox="0 0 24 24"><path d="M4 13l2-7h12l2 7v5H4zM4 13h5l1 2h4l1-2h5"/></svg><span>Inbox</span><b class="pill" id="tab-pending" hidden></b></a>
+  <a href="#/settings" data-nav="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>Settings</span></a>
+</nav>
 <div id="toasts" aria-live="polite"></div>
 <dialog id="dlg"></dialog>
 <script type="module" src="/app.js"></script>

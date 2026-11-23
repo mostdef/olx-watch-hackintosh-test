@@ -1,5 +1,6 @@
 import type { DB } from '../db.ts';
 import { buildDigest, renderDigestHtml, type Digest } from '../core/digest.ts';
+import { planAlert, windowEnd } from '../core/alerts.ts';
 import { type MailConfig, localParts, redact } from './config.ts';
 import { MailError, sendResend } from './resend.ts';
 
@@ -13,13 +14,6 @@ const locks = new Set<number>();
 const toText = (html: string) =>
   html.replace(/<(style|script)[\s\S]*?<\/\1>/gi, '').replace(/<\/(tr|p|div|h\d)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' ')
     .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
-
-/** Upper bound of a mail window: now, but never later than a scan that is still ingesting (so its offers are not skipped). */
-function windowEnd(db: DB, now: Date): string {
-  const running = db.prepare(`SELECT MIN(started_at) t FROM scrape_runs WHERE status='running'`).get() as any;
-  const n = now.toISOString();
-  return running?.t && running.t < n ? running.t : n;
-}
 
 /** Cursor: end of the last window already covered (sent, retrying, pending or legitimately skipped) — failed-final rows are re-covered. */
 function cursor(db: DB, kind: 'digest' | 'alert', itemId: number | null): string | null {
@@ -106,23 +100,19 @@ export async function sendAlertForItem(db: DB, itemId: number, deps: MailDeps): 
   const { cfg } = deps;
   if (!cfg.configured) return 'off';
   const now = nowOf(deps);
-  const item = db.prepare('SELECT id, name, muted, baseline_at FROM items WHERE id=?').get(itemId) as any;
-  if (!item || !item.baseline_at) return 'none';
-  const since = cursor(db, 'alert', itemId) ?? item.baseline_at;
-  const until = windowEnd(db, now);
-  const d = buildDigest(db, since, itemId, until, cfg.baseUrl);
-  const offers = d.items[0]?.new_offers.filter((o) => o.status === 'pending') ?? [];
-  if (!offers.length) return 'none';
-  if (!cfg.alertsEnabled || item.muted) {
-    createRow(db, { kind: 'alert', itemId, since, until, count: offers.length, status: 'skipped', now }); // advance cursor: un-muting must not dump a backlog
-    return item.muted ? 'muted' : 'disabled';
-  }
   const last = db.prepare(`SELECT created_at FROM mail_log WHERE kind='alert' AND item_id=? AND status IN ('sent','retry','pending') ORDER BY id DESC LIMIT 1`).get(itemId) as any;
-  if (last && now.getTime() - Date.parse(last.created_at) < cfg.alertThrottleMin * 60_000) return 'throttled'; // offers stay uncovered; next scan after the window picks them up
+  const plan = planAlert(db, itemId, { now, cursor: cursor(db, 'alert', itemId), lastAlertAt: last?.created_at ?? null, throttleMin: cfg.alertThrottleMin, enabled: cfg.alertsEnabled, baseUrl: cfg.baseUrl });
+  if (plan.state === 'none') return 'none';
+  if (plan.state === 'muted' || plan.state === 'disabled') {
+    createRow(db, { kind: 'alert', itemId, since: plan.since!, until: plan.until!, count: plan.offers.length, status: 'skipped', now }); // advance cursor: un-muting must not dump a backlog
+    return plan.state;
+  }
+  if (plan.state === 'throttled') return 'throttled';
+  const d = plan.digest!, offers = plan.offers, item = plan.item!;
   const one = { ...d, items: [{ ...d.items[0], price_changes: [], removed: [], new_offers: offers }], totals: { ...d.totals, new_offers: offers.length, price_changes: 0, removed: 0 } };
   const html = renderDigestHtml(one, { hideEmpty: true, heading: 'New offers to review' });
   const subject = `${item.name}: ${offers.length} new offer${offers.length > 1 ? 's' : ''} to review`;
-  const id = createRow(db, { kind: 'alert', itemId, since, until, count: offers.length, subject, html, status: 'pending', now });
+  const id = createRow(db, { kind: 'alert', itemId, since: plan.since!, until: plan.until!, count: offers.length, subject, html, status: 'pending', now });
   return (await attempt(db, id, deps)) as AlertResult;
 }
 

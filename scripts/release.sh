@@ -1,0 +1,17 @@
+#!/bin/zsh
+# Promote the committed dev branch to the production worktree (~/olx-watch-release) — only after typecheck + tests pass,
+# with a post-restart health check and automatic rollback. Half-finished edits in the dev tree are never live.
+set -e
+DEV="$(cd "$(dirname "$0")/.." && pwd)"; REL="${OLX_WATCH_RELEASE:-$HOME/olx-watch-release}"; LABEL=local.olx-watch
+cd "$DEV"
+[ -z "$(git status --porcelain)" ] || { echo "✗ dev tree has uncommitted changes — commit first (the release only ships commits)"; exit 1; }
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+echo "▸ typecheck + tests on $BRANCH @ $(git rev-parse --short HEAD)"; npm run -s typecheck; npm test --silent >/dev/null || { echo "✗ tests failed — nothing released"; exit 1; }
+PREV="$(git -C "$REL" rev-parse HEAD)"
+echo "▸ fast-forward release $(git -C "$REL" rev-parse --short HEAD) → $(git rev-parse --short HEAD)"
+git -C "$REL" merge --ff-only "$BRANCH" >/dev/null
+if ! git -C "$REL" diff --quiet "$PREV" HEAD -- package-lock.json; then (cd "$REL" && npm ci --silent); fi
+launchctl kickstart -k "gui/$(id -u)/$LABEL"
+for i in {1..30}; do sleep 1; if curl -fs -m 2 http://127.0.0.1:${PORT:-4747}/healthz >/dev/null 2>&1; then echo "✓ released $(git -C "$REL" rev-parse --short HEAD), healthz ok"; exit 0; fi; done
+echo "✗ new release did not become healthy — rolling back to $PREV"
+git -C "$REL" reset --hard "$PREV" >/dev/null; (cd "$REL" && npm ci --silent); launchctl kickstart -k "gui/$(id -u)/$LABEL"; exit 1

@@ -4,6 +4,7 @@ loadDotEnv();
 import { openDb } from './db.ts';
 import { scanHooks } from './scraper.ts';
 import { startMail, sendAlertForItem } from './mail/service.ts';
+import { getPushConfig, startPush, sendPushAlert } from './push/service.ts';
 import { repairPhotos, backfillThumbs } from './photos.ts';
 import { seedItems } from './seed.ts';
 import { OlxClient } from './olx/client.ts';
@@ -19,8 +20,9 @@ if ((db.prepare('SELECT COUNT(*) c FROM items').get() as any).c === 0) log('info
 db.prepare("UPDATE scrape_runs SET status='error', finished_at=?, message='interrupted (process stopped)' WHERE status='running'").run(new Date().toISOString());
 const client = new OlxClient();
 const mailCfg = getMailConfig();
-const app = createApp(db, client, mailCfg);
-scanHooks.afterScan = (id) => sendAlertForItem(db, id, { cfg: mailCfg });
+const pushCfg = getPushConfig();
+const app = createApp(db, client, mailCfg, { cfg: pushCfg });
+scanHooks.afterScan = async (id) => { await Promise.allSettled([sendAlertForItem(db, id, { cfg: mailCfg }), sendPushAlert(db, id, { cfg: pushCfg })]); };
 const port = Number(process.env.PORT ?? 4747);
 const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
   resetLag(); // lag stats start now: module loading before this point is not request-affecting
@@ -39,7 +41,9 @@ const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
     finally { health.counters.repairRunning = false; health.counters.bootStep = 'ready'; }
   }, 3000);
   startMail(db, { cfg: mailCfg });
+  startPush(db, { cfg: pushCfg });
 }) as import('node:http').Server;
-server.requestTimeout = 60_000; server.headersTimeout = 20_000; server.keepAliveTimeout = 5_000;
+// keep-alive must outlive the Tailscale/HTTPS proxy's idle timeout, otherwise the proxy reuses a connection we already closed (-> stalled loads)
+server.keepAliveTimeout = 120_000; server.headersTimeout = 125_000; server.requestTimeout = 130_000;
 server.on('error', (e) => { log('fatal', 'server error', { error: String(e) }); process.exit(1); });
 void health;

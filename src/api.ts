@@ -22,7 +22,7 @@ import { log } from './log.ts';
 import { pendingCount } from './core/alerts.ts';
 import { dataVersion, bump } from './core/version.ts';
 import { archiveDir, archivedPhotos, archiveStats, enqueueArchive, runArchiveWorker } from './archive.ts';
-import { ARCHIVE_DIR } from './db.ts';
+import { ARCHIVE_DIR, tx } from './db.ts';
 import { backupStatus } from './backup.ts';
 import { moveOffer, undoMove, moveTargets, MoveError } from './core/moves.ts';
 import { getPushConfig, pushStatus, saveSubscription, removeSubscription, sendTestPush, validateSubscription, type PushDeps } from './push/service.ts';
@@ -197,6 +197,26 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
   app.post('/api/backup', async (c) => { const { runBackup } = await import('./backup.ts'); try { return c.json(await runBackup(db)); } catch (e) { return c.json({ error: (e as Error).message }, 500); } });
 
+  /** Create a new tracked item and move the offer into it in ONE transaction: if either step fails nothing is left behind. */
+  app.post('/api/items/:id/offers/:oid/move-new', async (c) => {
+    const b = await c.req.json().catch(() => ({}));
+    const v = await validate(b.item ?? {}, null, null);
+    if (!('m' in v)) return c.json({ error: v.error }, v.status);
+    const vm = v.m!; const from = Number(c.req.param('id')), oid = c.req.param('oid');
+    if (!db.prepare('SELECT 1 FROM offer_items WHERE item_id=? AND offer_id=?').get(from, oid)) return c.json({ error: 'Offer is not linked to the source item.' }, 404);
+    const keys = ITEM_FIELDS.filter((k) => k in vm);
+    try {
+      const out = tx(db, () => {
+        const r = db.prepare(`INSERT INTO items (${keys.join(',')}, created_at) VALUES (${keys.map(() => '?').join(',')}, ?)`).run(...(keys.map((k) => vm[k]) as any), nowIso());
+        const newId = Number(r.lastInsertRowid);
+        const mv = moveOffer(db, { from, to: newId, offerId: oid, mode: b.mode === 'pending' ? 'pending' : 'keep' });
+        return { newId, mv };
+      });
+      bump(); queueScan(out.newId);   // opening-snapshot scan for the new list; the moved offer is already in it
+      return c.json({ ok: true, move_id: out.mv.id, status: out.mv.status, item_id: out.newId, item_name: vm.name, to_item: out.newId, to_name: vm.name }, 201);
+    } catch (e) { if (e instanceof MoveError) return c.json({ error: e.message }, e.status as 400); throw e; }
+  });
+
   // light item list for jump menus (name + pending count)
   app.get('/api/items-lite', (c) => c.json((db.prepare('SELECT id, name FROM items ORDER BY name').all() as any[]).map((i) => ({ ...i, pending: counts(i.id).pending }))));
 
@@ -353,7 +373,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const itemCond = id ? 'oi.item_id=? AND' : '';
     const limit = Math.max(1, Math.min(500, Number(q('limit')) || 500)), offset = Math.max(0, Number(q('offset')) || 0);
     const total = (db.prepare(`SELECT COUNT(*) c FROM offer_items oi WHERE ${itemCond} ${where}`).get(...args) as any).c as number;
-    const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen,
+    const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.category_id, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen,
         ${deck ? 'substr(o.description,1,260) AS desc,' : ''}
         oi.item_id, (SELECT name FROM items WHERE id=oi.item_id) AS item_name, oi.status, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
         (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) AS first_price,

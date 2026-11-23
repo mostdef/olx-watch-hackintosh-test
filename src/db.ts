@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS offers (
   photos_remote TEXT NOT NULL DEFAULT '[]',
   photos_local TEXT NOT NULL DEFAULT '[]',
   olx_created_at TEXT,
+  category_id INTEGER,
   year INTEGER,
   year_source TEXT,
   first_seen TEXT NOT NULL,
@@ -165,16 +166,20 @@ export function openDb(path = DB_PATH): DB {
 export const nowIso = () => new Date().toISOString();
 
 /** Run fn inside a transaction. */
+let txDepth = 0;
+/** Transaction helper; re-entrant (nested calls become savepoints), so composed operations (create item + move offer) are all-or-nothing. */
 export function tx<T>(db: DB, fn: () => T): T {
-  db.exec('BEGIN');
+  const nested = txDepth > 0, name = `sp${txDepth}`;
+  db.exec(nested ? `SAVEPOINT ${name}` : 'BEGIN');
+  txDepth++;
   try {
     const r = fn();
-    db.exec('COMMIT');
+    db.exec(nested ? `RELEASE ${name}` : 'COMMIT');
     return r;
   } catch (e) {
-    db.exec('ROLLBACK');
+    db.exec(nested ? `ROLLBACK TO ${name}; RELEASE ${name}` : 'ROLLBACK');
     throw e;
-  }
+  } finally { txDepth--; }
 }
 
 function migrate(db: DB) {
@@ -184,6 +189,7 @@ function migrate(db: DB) {
   for (const [c, t] of [['year_min', 'INTEGER'], ['year_max', 'INTEGER'], ['year_unknown_ok', 'INTEGER NOT NULL DEFAULT 1']] as const)
     if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
   const ocols = (db.prepare('PRAGMA table_info(offers)').all() as { name: string }[]).map((c) => c.name);
+  if (!ocols.includes('category_id')) db.exec('ALTER TABLE offers ADD COLUMN category_id INTEGER');
   if (!ocols.includes('year')) {
     db.exec('ALTER TABLE offers ADD COLUMN year INTEGER'); db.exec('ALTER TABLE offers ADD COLUMN year_source TEXT');
     // backfill from what is already stored (structured attribute, title, explicit description statement)

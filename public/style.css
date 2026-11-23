@@ -239,3 +239,9 @@ html, body { overscroll-behavior-y: contain; }
 
 .ctx-t { display: flex; align-items: center; min-width: 0; white-space: nowrap; } .ctx-t b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .ctx-t i, .ctx-t em { flex: none; }
 .dhint { bottom: auto; top: 8px; }
+
+/* move sheet: pinned New list row + inline step */
+.newlist { width: 100%; justify-content: center; min-height: 48px; font-size: 15px; margin-bottom: 4px; position: sticky; top: 0; z-index: 2; }
+.nl { display: flex; flex-direction: column; gap: 10px; } .nl-cat { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid var(--line2); border-radius: 10px; background: #0a0f18; } .nl-cat b { font-weight: 500; font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; }
+.nl-err { padding: 8px 12px; border-radius: 10px; background: rgba(255,107,129,.08); border: 1px solid rgba(255,107,129,.4); color: #ffc0ca; font-size: 13px; } .nl-act { display: flex; gap: 8px; flex-wrap: wrap; } .nl-act .btn { flex: 1 1 auto; min-height: 46px; justify-content: center; }
+.toast a.btn { text-decoration: none; }

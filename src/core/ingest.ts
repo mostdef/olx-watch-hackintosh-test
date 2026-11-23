@@ -22,9 +22,9 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
   bump();
   const res: IngestResult = { newOffers: [], newGlobal: [], priceChanges: [], removed: [], outOfScope: [], reappeared: [] };
   const getOffer = db.prepare('SELECT price, currency FROM offers WHERE id = ?');
-  const insOffer = db.prepare(`INSERT INTO offers (id,url,title,description,price,currency,negotiable,price_label,location,seller_type,seller_name,params,photos_remote,olx_created_at,year,year_source,first_seen,last_seen)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-  const updOffer = db.prepare(`UPDATE offers SET url=?,title=?,description=?,price=?,currency=?,negotiable=?,price_label=?,location=?,seller_type=?,seller_name=?,params=?,photos_remote=?,year=?,year_source=?,last_seen=? WHERE id=?`);
+  const insOffer = db.prepare(`INSERT INTO offers (id,url,title,description,price,currency,negotiable,price_label,location,seller_type,seller_name,params,photos_remote,olx_created_at,year,year_source,category_id,first_seen,last_seen)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const updOffer = db.prepare(`UPDATE offers SET url=?,title=?,description=?,price=?,currency=?,negotiable=?,price_label=?,location=?,seller_type=?,seller_name=?,params=?,photos_remote=?,year=?,year_source=?,category_id=COALESCE(?,category_id),last_seen=? WHERE id=?`);
   const getLink = db.prepare('SELECT status, removed_at FROM offer_items WHERE item_id=? AND offer_id=?');
   const insLink = db.prepare('INSERT INTO offer_items (item_id,offer_id,status,first_seen,last_seen) VALUES (?,?,?,?,?)');
   const updLink = db.prepare('UPDATE offer_items SET last_seen=?, removed_at=NULL, out_of_scope=0 WHERE item_id=? AND offer_id=?');
@@ -40,10 +40,10 @@ export function ingestObservation(db: DB, itemId: number, offers: ParsedOffer[],
       const prev = getOffer.get(o.id) as { price: number | null; currency: string | null } | undefined;
       const args = [o.url, o.title, o.description, o.price, o.currency, o.negotiable ? 1 : 0, o.priceLabel, o.location, o.sellerType, o.sellerName, JSON.stringify(o.params), JSON.stringify(o.photos)] as const;
       if (!prev) {
-        insOffer.run(o.id, o.url, o.title, o.description, o.price, o.currency, o.negotiable ? 1 : 0, o.priceLabel, o.location, o.sellerType, o.sellerName, JSON.stringify(o.params), JSON.stringify(o.photos), o.createdAt, o.year ?? null, o.yearSource ?? null, at, at);
+        insOffer.run(o.id, o.url, o.title, o.description, o.price, o.currency, o.negotiable ? 1 : 0, o.priceLabel, o.location, o.sellerType, o.sellerName, JSON.stringify(o.params), JSON.stringify(o.photos), o.createdAt, o.year ?? null, o.yearSource ?? null, o.categoryId ?? null, at, at);
         res.newGlobal.push(o.id);
       } else {
-        updOffer.run(...args, o.year ?? null, o.yearSource ?? null, at, o.id);
+        updOffer.run(...args, o.year ?? null, o.yearSource ?? null, o.categoryId ?? null, at, o.id);
         if (prev.price !== o.price) res.priceChanges.push({ offerId: o.id, from: prev.price, to: o.price });
       }
       insPrice.run(o.id, at, o.price, o.currency);

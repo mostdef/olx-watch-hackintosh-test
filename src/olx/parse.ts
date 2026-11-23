@@ -20,6 +20,7 @@ export interface ParsedOffer {
   refreshedAt: string | null;
   validTo: string | null;
   promoted: boolean;
+  categoryId?: number | null;
   year?: number | null;
   yearSource?: 'attr' | 'title' | 'desc' | null;
 }
@@ -71,7 +72,7 @@ export function mapAd(ad: any): ParsedOffer {
   const description = htmlToText(String(ad.description ?? ''));
   const yr = parseYear({ params, title: String(ad.title ?? ''), description });
   return {
-    year: yr.year, yearSource: yr.source,
+    year: yr.year, yearSource: yr.source, categoryId: Number.isFinite(Number(ad.category?.id)) ? Number(ad.category.id) : null,
     id: String(ad.id),
     url: ad.url,
     title: String(ad.title ?? '').trim(),

@@ -1,5 +1,6 @@
 import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
+import { suggestListName, categoryOf } from './suggest.js';
 import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
 const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
 const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
@@ -65,10 +66,11 @@ async function api(path, opts = {}) {
   if (!r.ok && r.status !== 202) throw Object.assign(new Error(j.error || j.reason || r.statusText), { status: r.status, body: j });
   return j;
 }
-function toast(msg, err, action) {
+function toast(msg, err, action, link) {
   const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); const sp = document.createElement('span'); sp.textContent = msg; t.append(sp);
+  if (link) { const a = document.createElement('a'); a.href = link.href; a.textContent = link.label; a.className = 'btn sm'; a.onclick = () => t.remove(); t.append(a); }
   if (action) { const b = document.createElement('button'); b.className = 'btn sm'; b.textContent = action.label; b.onclick = async () => { b.disabled = true; t.remove(); try { await action.fn(); } catch (e) { toast(e.message, true); } }; t.append(b); }
-  $('#toasts').append(t); setTimeout(() => t.remove(), action ? 9000 : 4500);
+  $('#toasts').append(t); setTimeout(() => t.remove(), action || link ? 9000 : 4500);
 }
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 function openSheet(title, bodyHtml) {
@@ -90,16 +92,78 @@ async function openMoveSheet({ itemId, itemName, offer, onDone, onCancel }) {
   const pend = offer.status === 'pending';
   const row = (t) => `<div class="mrow"><div class="mn">${esc(t.name)}</div><div class="mb">${pend ? `<button class="btn primary" data-to="${t.id}" data-mode="keep">Move</button>` : `<button class="btn primary" data-to="${t.id}" data-mode="keep">Move, keep ${esc(offer.status)}</button><button class="btn" data-to="${t.id}" data-mode="pending">Move to pending</button>`}</div></div>`;
   const sib = targets.filter((t) => t.sibling), rest = targets.filter((t) => !t.sibling);
-  sh.querySelector('.sheet-b').innerHTML = (sib.length ? `<div class="mh">Likely</div>${sib.map(row).join('')}` : '') + (rest.length ? `<div class="mh">${sib.length ? 'Other items' : 'Items'}</div>${rest.map(row).join('')}` : '') + (targets.length ? '' : '<div class="muted">No other tracked items.</div>') + '<div class="muted" style="font-size:12px;margin-top:10px">Price history and photos move with the offer. It stays out of this item’s inbox from now on.</div>';
-  sh.querySelector('.sheet-b').onclick = async (e) => {
+  const body = sh.querySelector('.sheet-b'); const listHtml = () => `<button type="button" class="btn primary newlist" data-newlist>＋ New list…</button>` + (sib.length ? `<div class="mh">Likely</div>${sib.map(row).join('')}` : '') + (rest.length ? `<div class="mh">${sib.length ? 'Other items' : 'Items'}</div>${rest.map(row).join('')}` : '') + (targets.length ? '' : '<div class="muted">No other tracked items.</div>') + '<div class="muted" style="font-size:12px;margin-top:10px">Price history and photos move with the offer. It stays out of this item’s inbox from now on.</div>';
+  body.innerHTML = listHtml();
+  const finish = (r, label) => {
+    didMove = true; closeSheet();
+    toast(`${label} ${r.to_name}${r.status === 'pending' ? ' (pending)' : ' (' + r.status + ')'}`, false, { label: 'Undo', fn: async () => { await api(`/moves/${r.move_id}/undo`, { method: 'POST', body: {} }); toast('Move undone'); onDone?.({ undone: true }); refreshBadge(); } }, r.item_id ? { label: 'Open list', href: `#/item/${r.item_id}/pending` } : null);
+    onDone?.(r); refreshBadge();
+  };
+  body.onclick = async (e) => {
+    if (e.target.closest('[data-newlist]')) return newListStep();
     const b = e.target.closest('[data-to]'); if (!b) return; sh.querySelectorAll('button').forEach((x) => (x.disabled = true));
     try {
       const r = await api(`/items/${itemId}/offers/${offer.id}/move`, { method: 'POST', body: { to_item: +b.dataset.to, mode: b.dataset.mode } });
-      didMove = true; closeSheet();
-      toast(`Moved to ${r.to_name}${r.status === 'pending' ? ' (pending)' : ' (' + r.status + ')'}`, false, { label: 'Undo', fn: async () => { await api(`/moves/${r.move_id}/undo`, { method: 'POST', body: {} }); toast('Move undone'); onDone?.({ undone: true }); refreshBadge(); } });
-      onDone?.(r); refreshBadge();
+      finish(r, 'Moved to');
     } catch (er) { toast(er.message, true); sh.querySelectorAll('button').forEach((x) => (x.disabled = false)); }
   };
+
+  /* ---- inline "new list" step: same sheet, no wizard ---- */
+  async function newListStep() {
+    body.innerHTML = '<div class="skeleton" style="height:180px"></div>';
+    let off = offer; try { if (off.category_id === undefined || off.title == null) off = { ...offer, ...(await api('/offers/' + offer.id)).offer }; } catch { /* use what we have */ }
+    let tree = null; try { tree = (await api('/categories')); } catch { /* category stays optional */ }
+    const f = { name: suggestListName(off.title), query: '', category: categoryOf(tree?.list ?? [], off.category_id), showMore: false };
+    f.query = f.name; let queryTouched = false;
+    const yearCap = () => !!f.category && (tree?.caps?.year_prefixes || []).some((x) => f.category.path === x || f.category.path.startsWith(x + '/'));
+    const render = () => {
+      body.innerHTML = `<div class="nl"><div class="mh" style="margin-top:0">New list</div>
+        <label class="f"><span>Name</span><input id="nl-name" value="${esc(f.name)}" placeholder="e.g. PlayStation 5" autocomplete="off" enterkeyhint="next"></label>
+        <label class="f"><span>Search words</span><input id="nl-query" value="${esc(f.query)}" autocomplete="off"></label>
+        <div class="f"><span style="display:block;margin-bottom:4px">Category</span><div class="nl-cat"><b>${f.category ? esc(f.category.label) : 'Any category'}</b><button type="button" class="btn sm" id="nl-cat-b">Change</button></div></div>
+        <details class="paste" ${f.showMore ? 'open' : ''} id="nl-more"><summary>More filters</summary>
+          <div class="form" style="margin-top:8px"><label class="f"><span>Min price (zł)</span><input id="nl-pmin" type="number" inputmode="numeric" min="0"></label><label class="f"><span>Max price (zł)</span><input id="nl-pmax" type="number" inputmode="numeric" min="0"></label>
+          ${yearCap() ? '<label class="f"><span>Year from</span><input id="nl-ymin" type="number" inputmode="numeric"></label><label class="f"><span>Year to</span><input id="nl-ymax" type="number" inputmode="numeric"></label>' : ''}
+          <div class="f full"><span style="display:block;margin-bottom:4px">Condition</span><div class="seg" id="nl-cond"><button type="button" data-c="" class="on">Any</button><button type="button" data-c="new">New</button><button type="button" data-c="used">Used</button></div></div>
+          <label class="f full"><span>Must contain</span><input id="nl-req" placeholder="ps5"></label><label class="f full"><span>Exclude if title contains</span><input id="nl-exc" placeholder="uszkodzona,etui"></label></div></details>
+        <div class="nl-err" id="nl-err" hidden></div>
+        <div class="nl-act">${offer.status === 'pending' ? '<button type="button" class="btn primary" data-go="keep">Create list and move</button>' : `<button type="button" class="btn primary" data-go="keep">Create &amp; move, keep ${esc(offer.status)}</button><button type="button" class="btn" data-go="pending">Create &amp; move to pending</button>`}</div>
+        <div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-go="edit">Create and edit search…</button><button type="button" class="btn sm" data-back>← Back</button></div></div>`;
+      wire();
+    };
+    const val = (id) => body.querySelector(id)?.value ?? '';
+    function wire() {
+      body.querySelector('#nl-name').oninput = (e) => { f.name = e.target.value; if (!queryTouched) { f.query = f.name; body.querySelector('#nl-query').value = f.name; } };
+      body.querySelector('#nl-query').oninput = (e) => { f.query = e.target.value; queryTouched = true; };
+      body.querySelector('#nl-more').ontoggle = (e) => { f.showMore = e.target.open; };
+      body.querySelectorAll('#nl-cond button').forEach((b) => (b.onclick = () => { body.querySelectorAll('#nl-cond button').forEach((x) => x.classList.toggle('on', x === b)); }));
+      body.querySelector('#nl-cat-b').onclick = () => catPicker();
+      body.onclick = async (e) => {
+        if (e.target.closest('[data-back]')) { body.innerHTML = listHtml(); body.onclick = listClick; return; }
+        const go = e.target.closest('[data-go]')?.dataset.go; if (!go) return;
+        const err = body.querySelector('#nl-err'); err.hidden = true;
+        const item = { name: f.name.trim(), query: f.query.trim() || f.name.trim(), category_id: f.category?.id ?? null, category_path: f.category?.path ?? null,
+          price_min: val('#nl-pmin') || null, price_max: val('#nl-pmax') || null, year_min: val('#nl-ymin') || null, year_max: val('#nl-ymax') || null,
+          condition: body.querySelector('#nl-cond .on')?.dataset.c || null, require_terms: val('#nl-req') || null, exclude_terms: val('#nl-exc') || null };
+        if (!item.name) { err.textContent = 'Give the list a name.'; err.hidden = false; return; }
+        body.querySelectorAll('button').forEach((x) => (x.disabled = true));
+        try {
+          const r = await api(`/items/${itemId}/offers/${offer.id}/move-new`, { method: 'POST', body: { item, mode: go === 'pending' ? 'pending' : 'keep' } });
+          finish(r, 'Created list and moved to'); if (go === 'edit') location.hash = `#/item/${r.item_id}/edit`;
+        } catch (er) { body.querySelectorAll('button').forEach((x) => (x.disabled = false)); err.textContent = er.offline ? 'Can’t reach your Mac — nothing was created. Try again when you are back online.' : er.message; err.hidden = false; }
+      };
+    }
+    const listClick = body.onclick;
+    function catPicker() {
+      const fold = (x) => x.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      body.innerHTML = `<div class="nl"><div class="mh" style="margin-top:0">Category</div><input id="cp-q" type="search" placeholder="Search categories…" autocomplete="off"><div class="catlist" id="cp-l" style="max-height:40vh"></div><div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-any>Any category</button><button type="button" class="btn sm" data-cback>← Back</button></div></div>`;
+      const label = (c) => categoryOf(tree?.list ?? [], c.id)?.label ?? '';
+      const draw = (q) => { const l = (tree?.list ?? []).filter((c) => !q || fold(c.name).includes(fold(q))).sort((a, b) => b.count - a.count).slice(0, 40); body.querySelector('#cp-l').innerHTML = l.map((c) => `<div class="catrow"><button type="button" class="main" data-pick="${c.id}"><span class="muted">${esc(label({ id: c.parentId }) || '')}${c.parentId ? ' › ' : ''}</span><b>${esc(c.name)}</b></button></div>`).join('') || '<div class="muted" style="padding:12px">No match.</div>'; };
+      draw(''); body.querySelector('#cp-q').oninput = (e) => draw(e.target.value);
+      body.onclick = (e) => { const p = e.target.closest('[data-pick]'); if (p) { f.category = categoryOf(tree.list, +p.dataset.pick); render(); } else if (e.target.closest('[data-any]')) { f.category = null; render(); } else if (e.target.closest('[data-cback]')) render(); };
+    }
+    render();
+  }
 }
 
 /** Sticky context bar: which list am I looking at. Tap = jump menu. */

@@ -1,6 +1,6 @@
 import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
-import { mergeWithQueue } from './gesture.js';
+import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
 const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
 const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
 
@@ -103,7 +103,7 @@ async function openMoveSheet({ itemId, itemName, offer, onDone, onCancel }) {
 }
 
 /** Sticky context bar: which list am I looking at. Tap = jump menu. */
-const ctxHtml = (name, tab, n) => `<div class="ctxbar" id="ctx"><button type="button" class="ctx" id="ctx-b" aria-label="Switch list"><span class="ctx-t"><b>${esc(name)}</b><i>·</i>${esc(tab)}<i>·</i><em>${n}</em></span><span class="ctx-c">▾</span></button></div>`;
+const ctxHtml = (name, tab, n) => `<div class="ctxbar" id="ctx"><button type="button" class="ctx" id="ctx-b" aria-label="Switch list"><span class="ctx-t"><b>${esc(name)}</b><i>·</i>${esc(tab)}<i>·</i><em>${n}</em></span><span class="ctx-c">▾</span></button><button type="button" class="ib-ico" id="ctx-r" aria-label="Refresh" title="Refresh">↻</button></div>`;
 const setCtx = (name, tab, n) => { const t = document.querySelector('#ctx .ctx-t'); if (t) { const h = `<b>${esc(name)}</b><i>·</i>${esc(tab)}<i>·</i><em>${n}</em>`; if (t.innerHTML !== h) t.innerHTML = h; } };
 async function openJump({ currentId, tab, tabs, onItem, onTab }) {
   const sh = openSheet('Switch list', '<div class="skeleton" style="height:140px"></div>');
@@ -118,6 +118,34 @@ let scrollOff = null;
 let charts = [], poll = null;
 const leaveFns = []; const onLeave = (fn) => leaveFns.push(fn);
 let refresher = null; const setRefresher = (fn) => { refresher = fn; };     // the current view's refetch-in-place (null = pull-to-refresh disabled, e.g. inside the deck)
+let refreshing = false, ptrTimer = null;
+/** Refetch the current view in place (also used by the ↻ button): no reload, scroll/tab/'show more' state and queued decisions are kept. */
+async function doRefresh() {
+  if (!refresher || refreshing) return false; refreshing = true; const ptr = document.getElementById('ptr'); ptr?.classList.add('busy');
+  document.querySelectorAll('#ctx-r').forEach((b) => b.classList.add('spin'));
+  try { await refresher(); queue.resume(); ptrFlash('Updated just now'); return true; }
+  catch (e) { ptrFlash('Couldn’t refresh', true); toast(e.offline ? 'Can’t reach your Mac' : e.message, true, { label: 'Retry', fn: () => doRefresh() }); return false; }
+  finally { refreshing = false; ptr?.classList.remove('busy'); document.querySelectorAll('#ctx-r').forEach((b) => b.classList.remove('spin')); }
+}
+function ptrFlash(text, bad) { const ptr = document.getElementById('ptr'); if (!ptr) return; const pill = ptr.querySelector('.pill-ptr'); ptr.querySelector('.txt').textContent = text; ptr.querySelector('.arr').textContent = bad ? '⚠' : '✓'; pill.style.transition = 'transform .25s, opacity .25s'; pill.style.transform = 'translate3d(0,0,0)'; pill.style.opacity = '1'; clearTimeout(ptrTimer); ptrTimer = setTimeout(() => { pill.style.transform = 'translate3d(0,-56px,0)'; pill.style.opacity = '0'; }, 1400); }
+/** Pull-to-refresh (iOS standalone has none): only at scrollY 0, never with a sheet/viewer/deck open, never from inside horizontal scrollers or form controls. */
+function setupPull() {
+  const cfg = (() => { try { return { ...GESTURE_DEFAULTS, ...JSON.parse(localStorage.getItem('olxw.deckcfg') || '{}') }; } catch { return GESTURE_DEFAULTS; } })();
+  const pull = createPull(cfg); const el = document.createElement('div'); el.id = 'ptr'; el.innerHTML = '<div class="pill-ptr"><span class="arr">↓</span><span class="txt">Pull to refresh</span></div>'; document.body.append(el);
+  const pill = el.querySelector('.pill-ptr'), txt = el.querySelector('.txt'), arr = el.querySelector('.arr');
+  const hscroll = (t) => { for (let n = t; n && n !== document.body; n = n.parentElement) { if (n.scrollWidth > n.clientWidth + 2 && /(auto|scroll)/.test(getComputedStyle(n).overflowX)) return true; } return false; };
+  const blocked = (t) => !refresher || refreshing || !!document.getElementById('sheet') || !!document.getElementById('viewer') || document.body.classList.contains('deck-open') || !!t.closest?.('input,textarea,select,.chart,.seg,.tabs,.thumbs,.chips,.catlist');
+  let onMove = null, onEnd = null;
+  const draw = (off, armed) => { pill.style.transition = 'none'; pill.style.transform = `translate3d(0,${off - 56}px,0)`; pill.style.opacity = String(Math.min(1, off / 36)); el.classList.toggle('armed', armed); arr.textContent = '↓'; txt.textContent = armed ? 'Release to refresh' : 'Pull to refresh'; };
+  const settle = (to, op) => { pill.style.transition = 'transform .25s cubic-bezier(.2,.8,.2,1), opacity .2s'; pill.style.transform = `translate3d(0,${to}px,0)`; pill.style.opacity = op; };
+  const detach = () => { if (onMove) document.removeEventListener('touchmove', onMove); if (onEnd) { document.removeEventListener('touchend', onEnd); document.removeEventListener('touchcancel', onEnd); } onMove = onEnd = null; };
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || !pull.start({ y: e.touches[0].clientY, scrollTop: window.scrollY, blocked: blocked(e.target), inHScroll: hscroll(e.target) })) return;
+    onMove = (ev) => { const r = pull.move({ y: ev.touches[0].clientY }); if (!r.active) { detach(); return; } if (r.offset > 0) { if (ev.cancelable) ev.preventDefault(); draw(r.offset, r.armed); } };   // non-passive ONLY while a pull is active
+    onEnd = async () => { detach(); const r = pull.end(); if (r.refresh) { arr.textContent = '↓'; txt.textContent = 'Refreshing…'; settle(0, 1); await doRefresh(); } else settle(-56, 0); };
+    document.addEventListener('touchmove', onMove, { passive: false }); document.addEventListener('touchend', onEnd); document.addEventListener('touchcancel', onEnd);
+  }, { passive: true });
+}
 const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; scrollOff?.(); scrollOff = null; closeSheet(); refresher = null; while (leaveFns.length) { try { leaveFns.pop()(); } catch { /* ignore */ } } };
 
 /* ---------- shell: status + banner ---------- */
@@ -215,11 +243,13 @@ async function viewItem(id, tab) {
   app.innerHTML = '<div class="skeleton" style="height:420px"></div>';
   let showLines = store.get('lines', '1') === '1', showAvg = true, showMin = true, shown = PAGE;
   const load = async (fresh = false) => {
-    const [d, offers] = await Promise.all([api(`/items/${id}?range=${range}`, { fresh: !!fresh }), api(`/items/${id}/offers?view=${tab}&limit=200`, { fresh: !!fresh })]);
+    const [d, offersRaw] = await Promise.all([api(`/items/${id}?range=${range}`, { fresh: !!fresh }), api(`/items/${id}/offers?view=${tab}&limit=200`, { fresh: !!fresh })]);
+    const offers = ['pending', 'approved', 'rejected'].includes(tab) ? mergeWithQueue(offersRaw, tab, id, queue.list()) : offersRaw;   // unsent decisions win over the server's stale view
     const running = await refreshShell();
     render(d, offers);
     if (running || d.running) poll = setTimeout(() => location.hash.startsWith('#/item/') && load().catch(() => {}), 3000);
   };
+  setRefresher(async () => { const y = scrollY; await load(true); scrollTo(0, y); });
   const render = (d, offers) => {
     charts.forEach((c) => c.destroy()); charts = [];
     const it = d.item, c = d.counts;
@@ -230,7 +260,8 @@ async function viewItem(id, tab) {
     const tabsDef = [['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])];
     const tabLabel = (tabsDef.find((t) => t[0] === tab) || [0, tab])[1], tabCount = (tabsDef.find((t) => t[0] === tab) || [0, 0, offers.length])[2];
     app.innerHTML = `<div class="stack fade">
-      <div class="row between"><div><a class="muted" href="#/">← Dashboard</a><h1 style="margin-top:4px">${esc(it.name)}</h1>
+      <div class="ctxbar itembar" id="ctx"><a class="ib-back" href="#/" aria-label="Dashboard">‹</a><button type="button" class="ctx" id="ctx-b" aria-label="Switch list"><span class="ctx-t"><b>${esc(it.name)}</b><i>·</i>${esc(tabLabel)}<i>·</i><em>${tabCount}</em></span><span class="ctx-c">▾</span></button><button type="button" class="ib-chip" id="ib-range">${(RANGES.find((r) => r[0] === range) || [0, range])[1]}</button><button type="button" class="ib-ico" id="ib-scan" aria-label="Scan now" title="Scan now">⟳</button><button type="button" class="ib-ico" id="ctx-r" aria-label="Refresh" title="Refresh">↻</button></div>
+      <div class="row between"><div><a class="muted" href="#/">← Dashboard</a><h1 style="margin-top:4px" id="itemtitle">${esc(it.name)}</h1>
         <div class="muted" style="font-size:12.5px">${d.category.length ? esc(d.category.join(' › ')) + ' · ' : ''}Search “${esc(it.query)}”${it.location ? ` · ${esc(it.location)}${it.radius_km ? ' +' + it.radius_km + ' km' : ''}` : ''}${it.condition ? ' · ' + it.condition : ''}${it.price_min != null || it.price_max != null ? ` · ${it.price_min ?? 0}–${it.price_max ?? '∞'} zł` : ''}${d.yearSupported && (it.year_min != null || it.year_max != null) ? ` · year ${it.year_min ?? '…'}–${it.year_max ?? '…'}${it.year_unknown_ok === 0 ? ' (known only)' : ' (+unknown)'}` : ''}${it.require_terms ? ` · must match <span class="mono">${esc(it.require_terms)}</span>` : ''}${it.exclude_terms ? ` · exclude <span class="mono">${esc(it.exclude_terms)}</span>` : ''}</div></div>
         <div class="row"><div class="seg" id="range">${RANGES.map(([k, l]) => `<button data-r="${k}" class="${k === range ? 'on' : ''}">${l}</button>`).join('')}</div>
           <button class="btn primary" id="scan" ${d.running ? 'disabled' : ''}>⟳ ${d.running ? 'Scanning…' : 'Scan now'}</button><button class="btn" id="edit">Edit search</button></div></div>
@@ -246,7 +277,6 @@ async function viewItem(id, tab) {
         <div class="legend"><label><input type="checkbox" id="tmin" ${showMin ? 'checked' : ''}><i style="background:#7dffb2"></i>Min</label><label><input type="checkbox" checked disabled><i style="background:${col}"></i>Median</label><label><input type="checkbox" id="tavg" ${showAvg ? 'checked' : ''}><i style="background:#ffc46b"></i>Average</label><label><input type="checkbox" id="tlines" ${showLines ? 'checked' : ''}><i style="background:#8ea0c4;opacity:.6"></i>Individual offers (${d.lines.length})</label></div></div>
         <div id="main"></div></div>
       <div class="panel"><div class="card-h"><h2>Price distribution · approved offers</h2><span class="muted" style="font-size:12px">box = middle 50 % · bar = median · dots = individual offers${it.baseline_at ? ' · opening snapshot ' + dt.format(Date.parse(it.baseline_at)) : ''}</span></div><div id="dist"></div></div>
-      ${ctxHtml(it.name, tabLabel, tabCount)}
       <div class="tabs" id="tabs">${[['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])].map(([k, l, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}<span class="c">${n}</span></button>`).join('')}
         <div class="grow"></div>${tab === 'pending' && offers.length > 1 ? '<button class="btn sm no" id="rejall" style="align-self:center">Reject all pending</button>' : ''}</div>
       <div class="offers" id="offers">${listHtml(offers, tab, shown)}</div>
@@ -267,6 +297,12 @@ async function viewItem(id, tab) {
     $('#scan').onclick = async () => { try { await api(`/items/${id}/scrape`, { method: 'POST', body: {} }); toast('Scan started'); } catch (er) { toast(er.message, true); } load(); };
     $('#edit').onclick = () => { location.hash = `#/item/${id}/edit`; };
     $('#rejall')?.addEventListener('click', async () => { if (!confirm(`Reject all ${offers.length} pending offers for ${it.name}? You can restore them from the Rejected tab.`)) return; await api(`/items/${id}/decisions`, { method: 'POST', body: { ids: offers.map((o) => o.id), status: 'rejected' } }); toast('Rejected ' + offers.length); load(); });
+    // merged sticky header: compact bar slides in once the big title has scrolled away (no layout jump: it is fixed)
+    const bar = $('#ctx'), title = $('#itemtitle'); let io = null;
+    if (bar && title && window.IntersectionObserver) { const h = (document.querySelector('header.top')?.offsetHeight || 52); io = new IntersectionObserver(([en]) => bar.classList.toggle('on', !en.isIntersecting && en.boundingClientRect.top < h), { rootMargin: `-${h + 4}px 0px 0px 0px` }); io.observe(title); onLeave(() => io.disconnect()); } else bar?.classList.add('on');
+    $('#ctx-r').onclick = () => doRefresh();
+    $('#ib-scan').onclick = () => $('#scan').click();
+    $('#ib-range').onclick = () => { const sh = openSheet('Time range', `<div class="chips">${RANGES.map(([k, l]) => `<button type="button" class="chip tog ${k === range ? 'on' : ''}" data-r="${k}">${l}</button>`).join('')}</div>`); sh.querySelector('.sheet-b').onclick = (ev) => { const r = ev.target.closest('[data-r]')?.dataset.r; if (r) { range = r; store.set('range', r); closeSheet(); load(); } }; };
     const redrawList = (d2, offers2) => {   // only the list, tab counts and context bar: no chart re-render, no refetch
       const c2 = d2.counts, defs = [['pending', 'Pending', c2.pending], ['approved', 'Approved', c2.active_approved], ['rejected', 'Rejected', c2.rejected], ['removed', 'Gone', c2.removed], ...(c2.out_of_scope ? [['scope', 'Out of scope', c2.out_of_scope]] : [])];
       $('#tabs').querySelectorAll('[data-t]').forEach((bt) => { const df = defs.find((x) => x[0] === bt.dataset.t); if (df) bt.querySelector('.c').textContent = df[2]; });
@@ -318,9 +354,9 @@ async function viewInboxGrid() {
   const stackImg = (t) => { const src = t.photo ? `/thumbs/${stemOf(t.photo)}.s.jpg` : (t.remote || '').replace(/;s=\d+x\d+/, ';s=240x180'); return src ? `<img src="${esc(src)}" width="120" height="90" loading="lazy" decoding="async" alt="">` : '<span class="noph"></span>'; };
   const card = (href, name, n, stack) => `<a class="catcard" href="${href}"><div class="stk">${(stack.length ? stack : [{}]).slice(0, 3).reverse().map((t, i, arr) => `<div class="sl s${arr.length - 1 - i}">${stackImg(t)}</div>`).join('')}</div><div class="cn">${esc(name)}</div><div class="cc">${n}</div></a>`;
   const draw = () => {
-    app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${sum.total} waiting · pick a category to review</div></div><button class="btn sm" id="lv">List view</button></div>
+    app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${sum.total} waiting · pick a category to review</div></div><div class="row"><button class="btn sm" id="rf" title="Refresh">↻</button><button class="btn sm" id="lv">List view</button></div></div>
       ${sum.total ? `<div class="catgrid">${card('#/inbox/deck/all', 'All categories', sum.total, sum.categories.flatMap((c) => c.stack.slice(0, 1)))}${sum.categories.map((c) => card(`#/inbox/deck/${c.id}`, c.name, c.pending, c.stack)).join('')}</div>` : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
-    $('#lv').onclick = () => { store.set('inbox', 'list'); viewRoute(); };
+    $('#lv').onclick = () => { store.set('inbox', 'list'); viewRoute(); }; $('#rf').onclick = () => doRefresh();
   };
   draw();
   setRefresher(async () => { sum = await api('/inbox', { fresh: true }); setPending(sum.total); draw(); });
@@ -335,7 +371,7 @@ async function viewInboxList() {
   lists.forEach((l) => { l[2].shown = first; });
   const draw = () => {
     scrollOff?.(); scrollOff = null;
-    app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[0].pending, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div><button class="btn sm" id="gv">Category view</button></div>
+    app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[0].pending, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div><div class="row"><button class="btn sm" id="rf" title="Refresh">↻</button><button class="btn sm" id="gv">Category view</button></div></div>
     ${lists.length ? ctxHtml(lists[0][0].name, 'Pending', lists[0][0].pending) : ''}
     ${lists.length ? lists.map(([it, offers, st]) => `<section data-sec="${it.id}"><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${it.pending}</span></h2></div><div class="offers" data-item="${it.id}">${offers.slice(0, st.shown).map((x, i) => offerCard(x, 'pending', i)).join('')}${moreBtn(Math.max(offers.length, it.pending) - st.shown)}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
     app.querySelectorAll('.offers[data-item]').forEach((g) => g.onclick = async (e) => {
@@ -356,7 +392,7 @@ async function viewInboxList() {
       toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
       setTimeout(draw, 180);
     });
-    $('#gv').onclick = () => { store.set('inbox', 'grid'); viewRoute(); };
+    $('#gv').onclick = () => { store.set('inbox', 'grid'); viewRoute(); }; $('#rf').onclick = () => doRefresh();
     // sticky context bar follows the section at the top of the screen
     const ctx = $('#ctx'); if (ctx) {
       const active = () => { const th = ctx.getBoundingClientRect().bottom + 2; let cur = 0; const secs = app.querySelectorAll('[data-sec]'); secs.forEach((el, i) => { if (el.getBoundingClientRect().top <= th) cur = i; }); return lists[cur]; };
@@ -364,6 +400,7 @@ async function viewInboxList() {
       const upd = () => { tick = false; const l = active(); if (l && l !== last) { last = l; setCtx(l[0].name, 'Pending', l[0].pending); } };
       const on = () => { if (!tick) { tick = true; requestAnimationFrame(upd); } };
       addEventListener('scroll', on, { passive: true }); scrollOff = () => removeEventListener('scroll', on); upd();
+      $('#ctx-r')?.addEventListener('click', () => doRefresh());
       $('#ctx-b').onclick = () => openJump({ currentId: (active() || lists[0])[0].id, onItem: (i) => { const el = app.querySelector(`[data-sec="${i}"]`); if (el) scrollTo({ top: scrollY + el.getBoundingClientRect().top - ctx.getBoundingClientRect().bottom - 6, behavior: 'smooth' }); else location.hash = `#/item/${i}/pending`; } });
     }
   };
@@ -383,7 +420,8 @@ async function viewOffer(id) {
   const priced = d.history.filter((h) => h.price != null);
   const first = priced[0], lastH = priced.at(-1);
   const gone = d.links.every((l) => l.removed_at);
-  app.innerHTML = `<div class="stack fade"><div><a class="muted" href="javascript:history.back()">← Back</a>
+  const itemNames = d.links.map((l) => l.item_name).join(' · ');
+  app.innerHTML = `<div class="stack fade"><div class="ctxbar itembar" id="ctx"><button type="button" class="ib-back" id="ob-back" aria-label="Back">‹</button><div class="ctx" style="cursor:default"><span class="ctx-t"><b>${esc(itemNames)}</b><i>›</i>${esc(o.title)}</span></div></div><div><a class="muted" href="javascript:history.back()">← Back</a>
     <div class="row between" style="margin-top:4px"><h1 style="max-width:820px">${esc(o.title)}</h1><a class="btn primary" href="${esc(o.url)}" target="_blank" rel="noopener">${gone ? 'Original on OLX ↗ (may be gone)' : 'Open on OLX ↗'}</a></div>
     ${d.archive ? `<div class="panel" style="border-color:${d.archive.status === 'complete' ? 'rgba(125,255,178,.35)' : 'rgba(255,196,107,.45)'}"><div class="state ${d.archive.status === 'complete' ? 'ok' : 'warn'}"><i></i>${d.archive.status === 'complete' ? 'Saved copy on this Mac' : 'Archive incomplete — still saving'}</div><div class="muted" style="font-size:12.5px;margin-top:4px">${d.archive.photos.length}/${d.archive.photos_total} original photos · details ✓ · ${d.archive.html_state === 'saved' ? 'listing page saved' : d.archive.html_state === 'gone' ? 'listing was already gone' : 'listing page pending'}${gone ? ' · <b style="color:var(--amber)">this listing is gone from OLX — you are viewing your saved copy</b>' : ''}${d.archive.status !== 'complete' && d.archive.error ? ' · ' + esc(d.archive.error) : ''}</div></div>` : ''}</div>
     <div class="offer-grid"><div class="gallery panel">
@@ -401,6 +439,7 @@ async function viewOffer(id) {
     <div class="panel"><div class="card-h"><h2>Price history</h2><span class="muted" style="font-size:12px">${d.history.length} observations</span></div><div id="ph"></div></div>
     <div class="grid2"><div class="panel"><div class="card-h"><h2>Description</h2></div><div class="desc">${esc(o.description) || '<span class="muted">No description.</span>'}</div></div>
       <div class="panel"><div class="card-h"><h2>Observations</h2></div><div style="max-height:360px;overflow:auto"><table class="t"><tr><th>When</th><th class="r">Price</th><th class="r">Δ</th></tr>${[...d.history].reverse().map((h, i, arr) => { const prev = arr[i + 1]; const dl = prev && prev.price != null && h.price != null ? h.price - prev.price : 0; return `<tr><td>${dt.format(Date.parse(h.t))}${d.baselines.includes(h.t) ? ' <span class="tag gone" title="First scan of a tracked item: history starts here">opening snapshot</span>' : ''}</td><td class="r mono">${h.price != null ? money(h.price, h.currency) : '—'}</td><td class="r mono delta ${dl < 0 ? 'down' : dl > 0 ? 'up' : 'flat'}">${dl ? (dl > 0 ? '+' : '') + PLN.format(dl) : '·'}</td></tr>`; }).join('')}</table></div></div></div></div>`;
+  { const bar = $('#ctx'), t = app.querySelector('h1'); $('#ob-back').onclick = () => history.back(); if (bar && t && window.IntersectionObserver) { const h = (document.querySelector('header.top')?.offsetHeight || 52); const io = new IntersectionObserver(([en]) => bar.classList.toggle('on', !en.isIntersecting && en.boundingClientRect.top < h), { rootMargin: `-${h + 4}px 0px 0px 0px` }); io.observe(t); onLeave(() => io.disconnect()); } else bar?.classList.add('on'); }
   const setPhoto = (i) => { cur = (i + photos.length) % photos.length; const gm = $('#gm'); if (!gm) return; const im = $('#gimg'); im.src = photos[cur]; im.fetchPriority = 'high'; if (photos[cur + 1]) { const pre = new Image(); pre.decoding = 'async'; pre.src = photos[cur + 1]; } $('#gt').querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === cur)); };
   if (photos.length) { setPhoto(0); $('#gt').onclick = (e) => { const i = e.target.closest('[data-i]')?.dataset.i; if (i != null) setPhoto(+i); }; $('#gm .l').onclick = () => setPhoto(cur - 1); $('#gm .r').onclick = () => setPhoto(cur + 1); }
   const pts = priced.map((h) => [Date.parse(h.t), h.price]);
@@ -430,7 +469,7 @@ async function viewArchive() {
     $('#arc-n').textContent = `${total} offer${total === 1 ? '' : 's'}`;
   };
   const load = async (more = false) => { if (busy) return; busy = true; try { const r = await apiList(q(more ? list.length : 0)); list = more ? list.concat(r.list) : r.list; total = r.total; draw(); } catch (e) { toast(e.message, true); } busy = false; };
-  app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Archive</h1><div class="muted">${st.complete} of ${st.approved} approved offers fully saved on this Mac${st.incomplete ? ` · <span style="color:var(--amber)">${st.incomplete} still saving</span>` : ''} · <span id="arc-n"></span></div></div></div>
+  app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Archive</h1><div class="muted">${st.approved} approved · ${st.complete} saved copies on this Mac (kept forever${st.archived > st.approved ? `, incl. ${st.archived - st.approved} from offers you un-approved later` : ''})${st.incomplete ? ` · <span style="color:var(--amber)">${st.incomplete} still saving</span>` : ''} · showing <span id="arc-n"></span></div></div></div>
     <div class="arcbar"><input id="arc-q" type="search" placeholder="Search title, description, place…"><select id="arc-item"><option value="">All items</option>${items.map((i) => `<option value="${i.id}" ${String(i.id) === f.item ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select>
       <select id="arc-sort">${[['new', 'Newest approved'], ['price', 'Price ↑'], ['last', 'Price ↓'], ['drop', 'Biggest price drop']].map(([k, l]) => `<option value="${k}" ${k === f.sort ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <div class="seg" id="arc-state">${[['', 'All'], ['active', 'Active'], ['gone', 'Gone']].map(([k, l]) => `<button data-s="${k}" class="${k === f.state ? 'on' : ''}">${l}</button>`).join('')}</div></div>
@@ -491,7 +530,7 @@ async function viewSettings() {
     <div class="panel"><h2>Install on iPhone</h2><ol><li>Open this address in <b>Safari</b> (over Tailscale).</li><li>Tap <b>Share</b> <span class="mono">⎙</span> → <b>Add to Home Screen</b> → Add.</li><li>Open olx·watch from the new Home Screen icon (not from Safari).</li><li>Come back to Settings → <b>Enable notifications</b> and allow.</li></ol>
       <div class="state ${isStandalone() ? 'ok' : 'warn'}"><i></i>${isStandalone() ? 'Running as installed app' : 'Running in the browser'}</div></div>
     <div class="panel"><h2>Archive &amp; backups</h2>
-      <div class="state ${arch.incomplete ? 'warn' : 'ok'}"><i></i>${arch.complete} of ${arch.approved} approved offers fully saved${arch.incomplete ? ` · ${arch.incomplete} still saving` : ''}</div>
+      <div class="state ${arch.incomplete ? 'warn' : 'ok'}"><i></i>${arch.complete} saved copies for ${arch.approved} approved offers${arch.incomplete ? ` · ${arch.incomplete} still saving` : ''}</div>
       <p class="muted" style="margin:.5em 0">${(arch.bytes / 1e6).toFixed(0)} MB of originals, JSON and pages in <code>${esc(arch.dir)}</code>. Approved offers are never deleted, even when OLX removes the listing.</p>
       <div class="state ${arch.backup?.at ? (arch.backup.ok ? 'ok' : 'bad') : 'warn'}"><i></i>${arch.backup?.at ? `Last backup ${ago(arch.backup.at)} · DB ${(arch.backup.db_bytes / 1e6).toFixed(1)} MB · ${(arch.backup.mirror_bytes / 1e6).toFixed(0)} MB of files${arch.backup.ok ? '' : ' — FAILED: ' + esc(arch.backup.error || '')}` : 'No backup yet (runs daily at 03:15)'}</div>
       <p class="muted" style="margin:.4em 0 10px;font-size:12px">Backup folder: <code>${esc(arch.backup?.dir || '')}</code></p>
@@ -539,7 +578,7 @@ function setupPWA() {
     }
   } catch { /* PWA features are optional */ }
 }
-setupPWA();
+setupPWA(); setupPull();
 syncHeaderHeight(); addEventListener('resize', syncHeaderHeight);
 
 /* ---------- router ---------- */

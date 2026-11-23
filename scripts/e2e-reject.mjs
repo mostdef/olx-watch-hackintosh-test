@@ -126,6 +126,31 @@ await step('Deck: bulk reject by year unknown / price with one undo', async () =
   const txt = await ev(`document.getElementById('bconfirm')?.innerText||''`);
   await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`); await sleep(300);
   return n === 1 && /match|Nothing/.test(txt) ? txt.replace(/\n/g, ' ').slice(0, 60) : `FAIL ${n} ${txt}`; });
+
+await step('Pull-to-refresh: a downward drag at the top of the Inbox refetches in place (no reload); not inside the deck', async () => {
+  await goto('#/inbox'); await sleep(900); await ev(`window.__marker = 1; window.__fetches = 0; const f = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/inbox')) window.__fetches++; return f(...a); }; 1`);
+  await swipe(200, 150, 200, 460, 400, 12); await sleep(1500);
+  const n = await ev('window.__fetches'), alive = await ev('window.__marker === 1'), txt = await ev(`document.querySelector('#ptr .txt')?.textContent`);
+  await goto(`#/inbox/deck/${D.id}`); await sleep(1500); await ev(`window.__fetches = 0; const f = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/inbox')) window.__fetches++; return f(...a); }; 1`);
+  await swipe(200, 150, 200, 460, 400, 12); await sleep(1200); const dn = await ev('window.__fetches');
+  return n >= 1 && alive && /Updated/.test(txt || '') && dn === 0 ? `refetched (${n}x), page not reloaded, indicator "${txt}"; deck ignored the pull` : `FAIL fetches=${n} alive=${alive} txt=${txt} deckFetches=${dn}`; });
+await step('Sticky item header: compact bar slides in after scrolling, never covers or blocks the controls under it', async () => {
+  await goto(`#/item/${B.id}/pending`); await sleep(1000); const before = await ev(`document.getElementById('ctx').classList.contains('on')`);
+  await ev('window.scrollTo(0, 900)'); await sleep(500); const on = await ev(`document.getElementById('ctx').classList.contains('on')`);
+  const oid = await ev(`document.querySelector('.offer').dataset.oid`);
+  await ev(`document.querySelector('.offer').scrollIntoView({block:'start',behavior:'instant'})`); await sleep(200);
+  const hit = await ev(`(()=>{const b=document.querySelector('.offer [data-d=rejected]').getBoundingClientRect(); const bar=document.getElementById('ctx').getBoundingClientRect(); const top=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2); return {clear: b.top >= bar.bottom - 1, hit: !!top && !top.closest('#ctx, header.top, .tabbar, #sheet'), dbg: JSON.stringify([Math.round(b.top), Math.round(b.bottom), Math.round(bar.bottom), top ? top.tagName + '.' + top.className : null, innerHeight])}})()`);
+  await tap('.offer [data-d=rejected]'); await sleep(1500); const s = await status(B.id, oid);
+  const jump = await ev(`document.getElementById('ctx-b').click(); 1`); await sleep(500); const sheet = await ev(`!!document.querySelector('#sheet .jrow')`); await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`);
+  return !before && on && hit.clear && hit.hit && s === 'rejected' && sheet ? 'bar hidden at top, visible when scrolled, controls reachable below it, jump menu opens' : `FAIL hiddenAtTop=${!before} onWhenScrolled=${on} clear=${hit.clear} hit=${hit.hit} ${hit.dbg} server=${s} jump=${sheet}`; });
+await step('Archive page renders cards and filters; offer page shows the saved-copy panel', async () => {
+  await goto('#/archive'); await sleep(1200); const n = await ev(`document.querySelectorAll('#arc-grid .offer').length`);
+  await ev(`(()=>{const i=document.getElementById('arc-q'); i.value='zzzznomatchzzzz'; i.dispatchEvent(new Event('input',{bubbles:true})); return 1})()`); await sleep(900); const none = await ev(`document.querySelectorAll('#arc-grid .offer').length`);
+  await ev(`(()=>{const i=document.getElementById('arc-q'); i.value=''; i.dispatchEvent(new Event('input',{bubbles:true})); return 1})()`); await sleep(900);
+  if (!n) return 'skip (nothing approved in this copy)';
+  const href = await ev(`document.querySelector('#arc-grid .offer').getAttribute('href')`); await goto(href); await sleep(1200);
+  const panel = await ev(`/Saved copy|Archive incomplete/.test(document.body.innerText)`);
+  return n > 0 && none === 0 && panel ? `${n} archive cards, search filters to 0, offer page has the saved-copy panel` : `FAIL cards=${n} afterSearch=${none} panel=${panel}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

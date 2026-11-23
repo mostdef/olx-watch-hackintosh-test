@@ -235,7 +235,7 @@ export async function viewDeck(ctx, which) {
 
   /* ---------- shell ---------- */
   app.innerHTML = `<div class="deck deck-live">
-      <div class="ctxbar deckbar"><a class="dback" href="#/inbox" aria-label="Back to categories">‹</a><button type="button" class="ctx" id="ctx-b"><span class="ctx-t"></span></button><button type="button" class="btn sm" id="dtools" aria-label="Sort and quick filters">⋯</button></div>
+      <div class="ctxbar deckbar" id="ctx"><a class="dback" href="#/inbox" aria-label="Back to categories">‹</a><button type="button" class="ctx" id="ctx-b"><span class="ctx-t"></span></button><button type="button" class="btn sm" id="dtools" aria-label="Sort and quick filters">⋯</button></div>
       <div class="dprog"><i></i></div>
       <div class="dstage"><div class="dempty muted">Loading…</div></div>
       <div class="dctl"><button class="rb no" data-act="reject" aria-label="Reject">✕</button><button class="rb sm" data-act="undo" aria-label="Undo last decision">↺</button><button class="rb sm" data-act="move" aria-label="Move to another item">↑</button><button class="rb ok" data-act="approve" aria-label="Approve">✓</button></div>

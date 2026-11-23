@@ -6,7 +6,7 @@ import { OlxClient } from './olx/client.ts';
 import { scrapeAll, scrapeItem, backfillPhotos, photosIdle } from './scraper.ts';
 
 const [cmd, arg] = process.argv.slice(2);
-const db = openDb();
+const db = cmd === 'restore' ? (null as any) : openDb();
 if (cmd === 'seed') console.log(`Seeded ${seedItems(db)} items`);
 else if (cmd === 'scrape') {
   seedItems(db);

@@ -68,6 +68,12 @@ export function lineChart(root, opts) {
       const { ticks, step } = timeTicks(t0, t1, Math.max(3, Math.floor(W / 110)));
       for (const t of ticks) { const tx = el('text', { x: x(t), y: H - 6, 'text-anchor': 'middle' }, g); tx.textContent = step >= 91 * 864e5 ? monFmt.format(t) : dayFmt.format(t); el('line', { x1: x(t), x2: x(t), y1: m.t, y2: H - m.b, class: 'v' }, g); }
     }
+    for (const mk of o.markers || []) {
+      if (mk.t < t0 || mk.t > t1) continue;
+      const g = el('g', { class: 'marker' }, svg);
+      el('line', { x1: x(mk.t), x2: x(mk.t), y1: m.t, y2: H - m.b, stroke: '#ffc46b', 'stroke-dasharray': '2 4', opacity: .7 }, g);
+      const lbl = el('text', { x: Math.min(x(mk.t) + 5, W - 100), y: m.t + 10, fill: '#ffc46b', 'font-size': 10.5, 'font-family': 'ui-monospace,monospace', opacity: .9 }, g); lbl.textContent = mk.label;
+    }
     const gl = el('g', {}, svg);
     // draw background (individual offers) first, then main series
     const order = [...o.series.filter((s) => s.background), ...o.series.filter((s) => !s.background)];
@@ -125,4 +131,30 @@ export function lineChart(root, opts) {
   const ro = new ResizeObserver(() => draw()); ro.observe(root);
   draw();
   return { update(n) { o = n; draw(); }, destroy() { ro.disconnect(); } };
+}
+
+/** Horizontal box + strip plot. rows: [{label, color, dist:{prices,min,q1,median,q3,max,count}|null}] */
+export function boxPlot(root, rows, fmt) {
+  root.classList.add('chart'); root.innerHTML = '';
+  const W = root.clientWidth || 600, rowH = 74, H = rows.length * rowH + 30, m = { l: 118, r: 18, t: 6, b: 24 };
+  const all = rows.flatMap((r) => r.dist?.prices ?? []);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', 'aria-label': 'price distribution' }); root.append(svg);
+  if (!all.length) { const t = el('text', { x: W / 2, y: H / 2, class: 'empty', 'text-anchor': 'middle' }, svg); t.textContent = 'Approve offers to see the price distribution'; return; }
+  let a = Math.min(...all), b = Math.max(...all); const pad = (b - a) * 0.06 || b * 0.05 || 1; a -= pad; b += pad;
+  const x = (v) => m.l + ((v - a) / (b - a)) * (W - m.l - m.r);
+  const g = el('g', { class: 'grid' }, svg);
+  const n = Math.max(3, Math.floor(W / 120));
+  for (let i = 0; i <= n; i++) { const v = a + ((b - a) * i) / n; el('line', { x1: x(v), x2: x(v), y1: m.t, y2: H - m.b }, g); const t = el('text', { x: x(v), y: H - 6, 'text-anchor': 'middle' }, g); t.textContent = fmt(Math.round(v / 10) * 10); }
+  rows.forEach((r, i) => {
+    const cy = m.t + i * rowH + rowH / 2, d = r.dist;
+    const lab = el('text', { x: 8, y: cy - 2, fill: '#e6ecf7', 'font-size': 12.5, 'font-weight': 600 }, svg); lab.textContent = r.label;
+    const sub = el('text', { x: 8, y: cy + 14, fill: '#55627a', 'font-size': 11, 'font-family': 'ui-monospace,monospace' }, svg); sub.textContent = d ? `${d.count} offers` : 'no data';
+    if (!d) return;
+    el('line', { x1: x(d.min), x2: x(d.max), y1: cy, y2: cy, stroke: r.color, opacity: .5, 'stroke-width': 1.5 }, svg);
+    for (const v of [d.min, d.max]) el('line', { x1: x(v), x2: x(v), y1: cy - 8, y2: cy + 8, stroke: r.color, opacity: .6, 'stroke-width': 1.5 }, svg);
+    el('rect', { x: x(d.q1), y: cy - 15, width: Math.max(2, x(d.q3) - x(d.q1)), height: 30, rx: 5, fill: r.color, 'fill-opacity': .16, stroke: r.color, 'stroke-width': 1.3 }, svg);
+    el('line', { x1: x(d.median), x2: x(d.median), y1: cy - 15, y2: cy + 15, stroke: r.color, 'stroke-width': 3, filter: 'drop-shadow(0 0 4px ' + r.color + ')' }, svg);
+    d.prices.forEach((v, k) => { const c = el('circle', { cx: x(v), cy: cy + (k % 2 ? -22 : 22) * 0.85, r: 3, fill: r.color, opacity: .85 }, svg); const t = el('title', {}, c); t.textContent = fmt(v); });
+    const med = el('text', { x: x(d.median), y: cy - 20, 'text-anchor': 'middle', fill: r.color, 'font-size': 11, 'font-family': 'ui-monospace,monospace' }, svg); med.textContent = fmt(d.median);
+  });
 }

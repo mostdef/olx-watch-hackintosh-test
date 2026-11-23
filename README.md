@@ -29,6 +29,7 @@ Keep it running in a terminal (or `launchd`/`pm2`) to get the "few times a day" 
 
 | env var | default | |
 |---|---|---|
+| `BASE_URL` | `http://localhost:PORT` | public address used in digest links |
 | `PORT` | 4747 | UI port (binds 127.0.0.1 only) |
 | `OLX_WATCH_INTERVAL_HOURS` | 6 | scheduler interval |
 | `OLX_WATCH_SCHEDULE` | on | `off` disables the scheduler |
@@ -47,6 +48,21 @@ fills a throw-away DB with 100 days of **fake** history (offers titled `[DEMO]`)
 ## Phone / remote access (Tailscale)
 The server binds 127.0.0.1 only. To reach it from your phone, expose it inside your tailnet (never public): `tailscale serve --bg 4747`
 (not `tailscale funnel`), then open `https://<machine>.<tailnet>.ts.net`. Undo with `tailscale serve --https=443 off`.
+
+## Opening snapshot
+History starts at each item's **first scan** — that pass is its *opening snapshot* (stored as `items.baseline_at`; marked on the charts and in
+the offer price table). Every offer found then is archived with its price; once you approve offers, the item page shows a box/strip plot of
+their prices at the opening snapshot vs. the latest scan, and the trend line continues from there. Items that were never scanned are scanned
+automatically by the scheduler (~15 s after start); photos download in a background queue afterwards (`photos downloading` in the status bar), so the baseline lands fast.
+
+**First full scan:** just keep the server running (it scans all unscanned items by itself), or press **Scan all now**, or `npm run scrape` (all items, waits for photos).
+
+## Machine-readable endpoints (no emails are sent by the app)
+Same port, local/tailnet only. `since` is ISO 8601 (default: last 24 h). Rejected offers are never reported; opening-snapshot offers are not "new".
+- `GET /api/digest?since=…[&item=ID]` — per item: `new_offers`, `price_changes` (old → new, %), `removed`, `pending_review`; plus `totals`. Each offer has `url` (OLX), `app_url`, `photo_url` (local, served by the app), `photo_remote_url` (OLX CDN).
+- `GET /api/new?since=…` — flat list of new offers with `item_name`.
+- `GET /api/digest.html?since=…[&hide_empty=1]` — ready-to-send, inline-styled, email-safe HTML (photos use the OLX CDN so they show in mail clients outside the tailnet; links use `BASE_URL`).
+- Set `BASE_URL=https://<machine>.<tailnet>.ts.net` (no trailing slash) in the server's environment for the links; default `http://localhost:PORT`.
 
 ## How it works
 

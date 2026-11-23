@@ -1,4 +1,4 @@
-import { lineChart } from './chart.js';
+import { lineChart, boxPlot } from './chart.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
@@ -38,7 +38,7 @@ async function refreshShell(overview) {
   const st = overview?.scheduler ?? await api('/status');
   const anyRun = overview?.items?.some((i) => i.running) || st.running;
   const dot = st.blocked ? 'bad' : anyRun ? 'run' : '';
-  $('#status').innerHTML = `<span class="dotlive ${dot}"></span><span>${anyRun ? 'Scraping…' : st.last_ok_at ? 'Last scan ' + ago(st.last_ok_at) : 'No scan yet'}${st.schedule ? ` · auto every ${st.interval_hours}h` : ' · auto-scan off'}</span>`;
+  $('#status').innerHTML = `<span class="dotlive ${dot}"></span><span>${anyRun ? 'Scraping…' : st.last_ok_at ? 'Last scan ' + ago(st.last_ok_at) : 'No scan yet'}${st.photos_pending ? ` · ${st.photos_pending} photo sets downloading` : ''}${st.schedule ? ` · auto every ${st.interval_hours}h` : ' · auto-scan off'}</span>`;
   $('#banner').innerHTML = st.blocked ? `<div class="warn"><b>OLX appears to be blocking automated access</b> (${esc(st.blocked.message || 'HTTP 403/429')}) since ${ago(st.blocked.started_at)}. Scraping is paused for a few hours to stay polite; data collected so far is intact.</div>` : '';
   return anyRun;
 }
@@ -141,6 +141,7 @@ async function viewItem(id, tab) {
       <div class="panel"><div class="card-h"><h2>Price trend · approved offers</h2>
         <div class="legend"><label><input type="checkbox" id="tmin" ${showMin ? 'checked' : ''}><i style="background:#7dffb2"></i>Min</label><label><input type="checkbox" checked disabled><i style="background:${col}"></i>Median</label><label><input type="checkbox" id="tavg" ${showAvg ? 'checked' : ''}><i style="background:#ffc46b"></i>Average</label><label><input type="checkbox" id="tlines" ${showLines ? 'checked' : ''}><i style="background:#8ea0c4;opacity:.6"></i>Individual offers (${d.lines.length})</label></div></div>
         <div id="main"></div></div>
+      <div class="panel"><div class="card-h"><h2>Price distribution · approved offers</h2><span class="muted" style="font-size:12px">box = middle 50 % · bar = median · dots = individual offers${it.baseline_at ? ' · opening snapshot ' + dt.format(Date.parse(it.baseline_at)) : ''}</span></div><div id="dist"></div></div>
       <div class="tabs" id="tabs">${[['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed]].map(([k, l, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}<span class="c">${n}</span></button>`).join('')}
         <div class="grow"></div>${tab === 'pending' && offers.length > 1 ? '<button class="btn sm no" id="rejall" style="align-self:center">Reject all pending</button>' : ''}</div>
       <div class="offers" id="offers">${offers.length ? offers.map((o, i) => offerCard(o, tab, i)).join('') : `<div class="empty-state" style="grid-column:1/-1">${{ pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.' }[tab]}</div>`}</div>
@@ -152,7 +153,8 @@ async function viewItem(id, tab) {
     if (showAvg) series.push({ key: 'avg', label: 'Average', color: '#ffc46b', width: 1.6, dash: '5 4', points: pts('avg') });
     series.push({ key: 'median', label: 'Median', color: col, width: 2.6, glow: true, area: !showLines, points: pts('median') });
     const cnt = Object.fromEntries(d.series.map((p) => [p.t, p.count]));
-    charts.push(lineChart($('#main'), { id: 'main', height: 340, series, yFmt: money, tMax: Date.now(), extraTip: (t) => (cnt[t] ?? '?') + ' offers', empty: 'Approve offers below to build this chart', includeBackgroundInScale: true }));
+    charts.push(lineChart($('#main'), { id: 'main', height: 340, series, yFmt: money, tMax: Date.now(), extraTip: (t) => (cnt[t] ?? '?') + ' offers', empty: 'Approve offers below to build this chart', includeBackgroundInScale: true, markers: it.baseline_at ? [{ t: Date.parse(it.baseline_at), label: 'opening snapshot' }] : [] }));
+    boxPlot($('#dist'), [{ label: 'Opening snapshot', color: '#ffc46b', dist: d.distribution.opening }, { label: 'Latest scan', color: col, dist: d.distribution.now }], (v) => money(v));
     $('#range').onclick = (e) => { const r = e.target.dataset.r; if (r) { range = r; store.set('range', r); load(); } };
     $('#tmin').onchange = (e) => { showMin = e.target.checked; render(d, offers); }; $('#tavg').onchange = (e) => { showAvg = e.target.checked; render(d, offers); };
     $('#tlines').onchange = (e) => { showLines = e.target.checked; store.set('lines', showLines ? '1' : '0'); render(d, offers); };
@@ -225,11 +227,11 @@ async function viewOffer(id) {
     </div></div>
     <div class="panel"><div class="card-h"><h2>Price history</h2><span class="muted" style="font-size:12px">${d.history.length} observations</span></div><div id="ph"></div></div>
     <div class="grid2"><div class="panel"><div class="card-h"><h2>Description</h2></div><div class="desc">${esc(o.description) || '<span class="muted">No description.</span>'}</div></div>
-      <div class="panel"><div class="card-h"><h2>Observations</h2></div><div style="max-height:360px;overflow:auto"><table class="t"><tr><th>When</th><th class="r">Price</th><th class="r">Δ</th></tr>${[...d.history].reverse().map((h, i, arr) => { const prev = arr[i + 1]; const dl = prev && prev.price != null && h.price != null ? h.price - prev.price : 0; return `<tr><td>${dt.format(Date.parse(h.t))}</td><td class="r mono">${h.price != null ? money(h.price, h.currency) : '—'}</td><td class="r mono delta ${dl < 0 ? 'down' : dl > 0 ? 'up' : 'flat'}">${dl ? (dl > 0 ? '+' : '') + PLN.format(dl) : '·'}</td></tr>`; }).join('')}</table></div></div></div></div>`;
+      <div class="panel"><div class="card-h"><h2>Observations</h2></div><div style="max-height:360px;overflow:auto"><table class="t"><tr><th>When</th><th class="r">Price</th><th class="r">Δ</th></tr>${[...d.history].reverse().map((h, i, arr) => { const prev = arr[i + 1]; const dl = prev && prev.price != null && h.price != null ? h.price - prev.price : 0; return `<tr><td>${dt.format(Date.parse(h.t))}${d.baselines.includes(h.t) ? ' <span class="tag gone" title="First scan of a tracked item: history starts here">opening snapshot</span>' : ''}</td><td class="r mono">${h.price != null ? money(h.price, h.currency) : '—'}</td><td class="r mono delta ${dl < 0 ? 'down' : dl > 0 ? 'up' : 'flat'}">${dl ? (dl > 0 ? '+' : '') + PLN.format(dl) : '·'}</td></tr>`; }).join('')}</table></div></div></div></div>`;
   const setPhoto = (i) => { cur = (i + photos.length) % photos.length; const gm = $('#gm'); if (!gm) return; gm.style.backgroundImage = `url('${photos[cur]}')`; $('#gt').querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === cur)); };
   if (photos.length) { setPhoto(0); $('#gt').onclick = (e) => { const i = e.target.closest('[data-i]')?.dataset.i; if (i != null) setPhoto(+i); }; $('#gm .l').onclick = () => setPhoto(cur - 1); $('#gm .r').onclick = () => setPhoto(cur + 1); }
   const pts = priced.map((h) => [Date.parse(h.t), h.price]);
-  charts.push(lineChart($('#ph'), { id: 'ph', height: 260, yFmt: (v) => money(v), tMax: gone ? undefined : Date.now(), series: [{ key: 'p', label: 'Price', color: '#5ee0ff', width: 2.4, step: true, glow: true, area: true, dots: pts.length < 40, points: pts, endAt: gone ? undefined : Date.now() }], empty: 'No priced observations' }));
+  charts.push(lineChart($('#ph'), { id: 'ph', height: 260, yFmt: (v) => money(v), tMax: gone ? undefined : Date.now(), markers: d.baselines.map((b) => ({ t: Date.parse(b), label: 'opening snapshot' })), series: [{ key: 'p', label: 'Price', color: '#5ee0ff', width: 2.4, step: true, glow: true, area: true, dots: pts.length < 40, points: pts, endAt: gone ? undefined : Date.now() }], empty: 'No priced observations' }));
   app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => { const b = e.target.closest('[data-d]'); if (!b) return; api(`/items/${g.dataset.item}/offers/${id}/decision`, { method: 'POST', body: { status: b.dataset.d } }).then(() => { toast('Updated'); viewOffer(id); }).catch((er) => toast(er.message, true)); });
 }
 

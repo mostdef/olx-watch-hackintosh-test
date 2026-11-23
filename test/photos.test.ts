@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import sharp from 'sharp';
+import { tmpdir } from 'node:os';
 import { openDb, nowIso, PHOTO_DIR } from '../src/db.ts';
 import { ingestObservation } from '../src/core/ingest.ts';
 import { ensureThumb, isImageBuffer, repairPhotos, thumbFile, THUMB_WIDTH } from '../src/photos.ts';
@@ -10,6 +11,8 @@ import { OlxClient } from '../src/olx/client.ts';
 import { createApp } from '../src/api.ts';
 import { getMailConfig } from '../src/mail/config.ts';
 import { smallPhotoUrl, type ParsedOffer } from '../src/olx/parse.ts';
+
+test('safety: tests never touch the real ./data directory', () => { assert.ok(PHOTO_DIR.startsWith(tmpdir()) || PHOTO_DIR.includes('olxw-test-data'), PHOTO_DIR); });
 
 const offer = (id: string): ParsedOffer => ({ id, url: 'u', title: 't' + id, description: '', price: 1, currency: 'PLN', negotiable: false, priceLabel: null, location: null, sellerType: null, sellerName: null, photos: ['https://img.example/a;s=864x1152', 'https://img.example/b;s=864x1152'], params: {}, createdAt: null, refreshedAt: null, validTo: null, promoted: false });
 async function bigJpeg() { // noisy 1200x1600 image: realistically heavy original
@@ -62,8 +65,10 @@ test('repair: corrupt stored photos reset the offer for re-download, orphan fold
   mkdirSync(`${PHOTO_DIR}/p1`, { recursive: true }); writeFileSync(`${PHOTO_DIR}/p1/0.jpg`, '<!doctype html>not an image at all');
   db.prepare("UPDATE offers SET photos_local='[\"p1/0.jpg\"]' WHERE id='p1'").run();
   mkdirSync(`${PHOTO_DIR}/ghost`, { recursive: true }); writeFileSync(`${PHOTO_DIR}/ghost/0.jpg`, 'x');
-  const r = repairPhotos(db);
-  assert.equal(r.offersReset, 1); assert.ok(r.orphansRemoved >= 1);
+  assert.equal(repairPhotos(db).orphansRemoved, 0, 'orphans untouched by default');
+  mkdirSync(`${PHOTO_DIR}/p1`, { recursive: true }); writeFileSync(`${PHOTO_DIR}/p1/0.jpg`, '<!doctype html>not an image at all');
+  const r = repairPhotos(db, { removeOrphans: true });
+  assert.equal(r.offersReset, 0); assert.ok(r.orphansRemoved >= 1);
   assert.equal((db.prepare("SELECT photos_local p FROM offers WHERE id='p1'").get() as any).p, '[]');
   assert.ok(!existsSync(`${PHOTO_DIR}/ghost`));
 });

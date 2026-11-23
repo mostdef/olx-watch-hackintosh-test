@@ -46,7 +46,7 @@ export function ensureThumb(rel: string): Promise<string | null> {
 }
 
 /** Drop photo files that are not images (e.g. an error page saved as .jpg) and reset those offers so photos are re-downloaded. */
-export function repairPhotos(db: DB): { checked: number; offersReset: number; orphansRemoved: number } {
+export function repairPhotos(db: DB, opts: { removeOrphans?: boolean } = {}): { checked: number; offersReset: number; orphansRemoved: number } {
   const rows = db.prepare(`SELECT id, photos_local FROM offers WHERE photos_local != '[]'`).all() as { id: string; photos_local: string }[];
   let checked = 0, offersReset = 0;
   const reset = db.prepare(`UPDATE offers SET photos_local='[]' WHERE id=?`);
@@ -58,10 +58,12 @@ export function repairPhotos(db: DB): { checked: number; offersReset: number; or
     if (bad) {
       rmSync(`${PHOTO_DIR}/${r.id}`, { recursive: true, force: true }); rmSync(`${THUMB_DIR}/${r.id}`, { recursive: true, force: true });
       reset.run(r.id); offersReset++;
+      if (offersReset > 50 && offersReset > rows.length / 2) throw new Error('repairPhotos: more than half of all offers look corrupt — refusing to continue (check OLX_WATCH_DATA)');
     }
   }
   let orphansRemoved = 0;
-  if (existsSync(PHOTO_DIR)) for (const d of readdirSync(PHOTO_DIR)) if (!known.has(d)) { rmSync(`${PHOTO_DIR}/${d}`, { recursive: true, force: true }); rmSync(`${THUMB_DIR}/${d}`, { recursive: true, force: true }); orphansRemoved++; }
+  // orphan folders are only removed on explicit request (never automatically: a wrong DB/dir pairing would wipe real photos)
+  if (opts.removeOrphans && existsSync(PHOTO_DIR)) for (const d of readdirSync(PHOTO_DIR)) if (!known.has(d)) { rmSync(`${PHOTO_DIR}/${d}`, { recursive: true, force: true }); rmSync(`${THUMB_DIR}/${d}`, { recursive: true, force: true }); orphansRemoved++; }
   return { checked, offersReset, orphansRemoved };
 }
 

@@ -25,6 +25,20 @@ else if (cmd === 'scrape') {
   const { repairPhotos, backfillThumbs } = await import('./photos.ts');
   console.log('repair:', await repairPhotos(db, { removeOrphans: arg === '--orphans', full: true }));
   console.log('thumbnails created:', await backfillThumbs(db));
+} else if (cmd === 'export') {
+  const { exportArchive } = await import('./export.ts');
+  const r = await exportArchive(db, { itemId: arg && !arg.startsWith('--') ? Number(arg) : undefined, zip: process.argv.includes('--zip') });
+  console.log(`Exported ${r.offers} offers, ${r.photos} photos to ${r.dir}${r.zip ? '\nZIP: ' + r.zip : ''}\nOpen ${r.index}`);
+} else if (cmd === 'backup') {
+  const { runBackup } = await import('./backup.ts'); const r = await runBackup(db);
+  console.log(r.ok ? `Backup OK: db ${r.db_file} (${(r.db_bytes / 1e6).toFixed(1)} MB), ${r.files_copied} new files of ${r.files_total}, ${(r.mirror_bytes / 1e6).toFixed(0)} MB mirrored` : 'Backup FAILED: ' + r.error); process.exitCode = r.ok ? 0 : 1;
+} else if (cmd === 'restore') {
+  const { restoreBackup } = await import('./backup.ts'); const to = process.argv.includes('--to') ? process.argv[process.argv.indexOf('--to') + 1] : undefined;
+  if (!arg || arg.startsWith('--') || !to) { console.error('usage: npm run restore -- <backup-dir> --to <empty-data-dir> [--force]'); process.exit(2); }
+  console.log(await restoreBackup(arg, to, { force: process.argv.includes('--force') }));
+} else if (cmd === 'archive') {
+  const { backfillArchive, runArchiveWorker, archiveStats } = await import('./archive.ts'); const n = backfillArchive(db); console.log('queued', n);
+  const client = new OlxClient(); await runArchiveWorker(db, client); console.log(archiveStats(db));
 } else if (cmd === 'mail-test') {
   const cfg = getMailConfig();
   if (!cfg.configured) { console.error('Mail is not configured: fill RESEND_API_KEY, MAIL_FROM and MAIL_TO in .env (see .env.example).'); process.exit(1); }

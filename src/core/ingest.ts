@@ -1,5 +1,6 @@
 import { tx, type DB } from '../db.ts';
 import { bump } from './version.ts';
+import { hooks } from './hooks.ts';
 import type { ParsedOffer } from '../olx/parse.ts';
 
 export interface IngestResult {
@@ -86,7 +87,9 @@ export function setDecision(db: DB, itemId: number, offerId: string, status: Dec
   const r = db
     .prepare(`UPDATE offer_items SET status=?, decided_at=?, out_of_scope=CASE WHEN ?='approved' THEN 0 ELSE out_of_scope END WHERE item_id=? AND offer_id=?`)
     .run(status, status === 'pending' ? null : at, status, itemId, offerId);
-  return Number(r.changes) > 0;
+  const ok = Number(r.changes) > 0;
+  if (ok && status === 'approved') hooks.onApproved?.(offerId);   // start the permanent archive of this offer right away
+  return ok;
 }
 
 /** After editing an item's search scope: flag stored offers that fail the new local filters (terms / price / condition).

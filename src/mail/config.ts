@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 /** Load ./.env (gitignored) into process.env without overriding real environment variables. */
-export function loadDotEnv(path = resolve('.env')) {
+export function loadDotEnv(path = resolve(process.env.OLX_WATCH_ENV ?? '.env')) {
   if (existsSync(path)) {
     try { process.loadEnvFile(path); } catch { /* malformed .env: ignore, mail simply stays off */ }
   }

@@ -56,7 +56,7 @@ test('service worker: versioned, never cached, kill switch, offline page, tolera
   assert.match(sw.headers.get('cache-control')!, /no-cache/); assert.equal(sw.headers.get('service-worker-allowed'), '/');
   assert.ok(!body.includes('__VERSION__') && /const VERSION = '[0-9a-f]{10}'/.test(body), 'version injected');
   assert.ok(!/cache\.addAll|c\.addAll/.test(body), 'precache must tolerate a bad URL (no addAll)');
-  assert.ok(/NEVER = \/\^\\\/api\\\/\(digest\|new\|push\|mail\|diag\)/.test(body), 'digest/push/mail are never cached');
+  assert.ok(/NEVER = \/\^\\\/api\\\/\(digest\|new\|push\|mail\|diag\|export\|backup\)/.test(body), 'digest/push/mail are never cached');
   assert.ok(body.includes('setAppBadge') && body.includes('showNotification') && body.includes('notificationclick'));
   const kill = await (await app.request('/sw.js?kill')).text();
   assert.ok(kill.includes('unregister') && kill.includes('caches.delete') && !kill.includes("addEventListener('fetch'"));

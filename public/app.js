@@ -376,14 +376,16 @@ async function viewOffer(id) {
   app.innerHTML = '<div class="skeleton" style="height:420px"></div>';
   let d; try { d = await api('/offers/' + id); } catch { app.innerHTML = '<div class="empty-state">Offer not found. <a href="#/">Back</a></div>'; return; }
   refreshShell();
-  const o = d.offer; const photos = o.photos.length ? o.photos.map((p) => '/photos/' + p) : o.remote_photos;
-  const thumbs = o.photos.length ? o.photos.map((p) => `/thumbs/${stemOf(p)}.jpg`) : o.remote_photos.map((u) => u.replace(/;s=\d+x\d+/, ';s=240x180'));
+  const o = d.offer; const arcPhotos = d.archive?.photos?.length ? d.archive.photos : null;
+  const photos = arcPhotos ? arcPhotos.map((f) => `/archive/${o.id}/photos/${f}`) : o.photos.length ? o.photos.map((p) => '/photos/' + p) : o.remote_photos;
+  const thumbs = arcPhotos ? arcPhotos.map((f) => `/thumbs/${o.id}/${stemOf(f)}.s.jpg`) : o.photos.length ? o.photos.map((p) => `/thumbs/${stemOf(p)}.jpg`) : o.remote_photos.map((u) => u.replace(/;s=\d+x\d+/, ';s=240x180'));
   let cur = 0;
   const priced = d.history.filter((h) => h.price != null);
   const first = priced[0], lastH = priced.at(-1);
   const gone = d.links.every((l) => l.removed_at);
   app.innerHTML = `<div class="stack fade"><div><a class="muted" href="javascript:history.back()">← Back</a>
-    <div class="row between" style="margin-top:4px"><h1 style="max-width:820px">${esc(o.title)}</h1><a class="btn primary" href="${esc(o.url)}" target="_blank" rel="noopener">Open on OLX ↗</a></div></div>
+    <div class="row between" style="margin-top:4px"><h1 style="max-width:820px">${esc(o.title)}</h1><a class="btn primary" href="${esc(o.url)}" target="_blank" rel="noopener">${gone ? 'Original on OLX ↗ (may be gone)' : 'Open on OLX ↗'}</a></div>
+    ${d.archive ? `<div class="panel" style="border-color:${d.archive.status === 'complete' ? 'rgba(125,255,178,.35)' : 'rgba(255,196,107,.45)'}"><div class="state ${d.archive.status === 'complete' ? 'ok' : 'warn'}"><i></i>${d.archive.status === 'complete' ? 'Saved copy on this Mac' : 'Archive incomplete — still saving'}</div><div class="muted" style="font-size:12.5px;margin-top:4px">${d.archive.photos.length}/${d.archive.photos_total} original photos · details ✓ · ${d.archive.html_state === 'saved' ? 'listing page saved' : d.archive.html_state === 'gone' ? 'listing was already gone' : 'listing page pending'}${gone ? ' · <b style="color:var(--amber)">this listing is gone from OLX — you are viewing your saved copy</b>' : ''}${d.archive.status !== 'complete' && d.archive.error ? ' · ' + esc(d.archive.error) : ''}</div></div>` : ''}</div>
     <div class="offer-grid"><div class="gallery panel">
       ${photos.length ? `<div class="main" id="gm"><img id="gimg" width="864" height="648" decoding="async" alt=""><button class="nav l" aria-label="Previous photo">‹</button><button class="nav r" aria-label="Next photo">›</button></div><div class="thumbs" id="gt">${thumbs.map((p, i) => `<button data-i="${i}" aria-label="Photo ${i + 1}"><img src="${esc(p)}" width="76" height="58" loading="lazy" decoding="async" alt=""></button>`).join('')}</div>` : '<div class="empty-state">No photos</div>'}
     </div>
@@ -407,6 +409,38 @@ async function viewOffer(id) {
   app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => {
     if (e.target.closest('[data-move]')) { const l = d.links.find((x) => x.item_id === +g.dataset.item); openMoveSheet({ itemId: l.item_id, itemName: l.item_name, offer: { id: o.id, title: o.title, status: l.status }, onDone: () => viewOffer(id) }); return; }
     const b = e.target.closest('[data-d]'); if (!b) return; b.disabled = true; queue.enqueue({ itemId: +g.dataset.item, oid: id, status: b.dataset.d }); toast('Saved'); queue.drained().then(() => viewOffer(id)).catch(() => toast('Still syncing — it will finish in the background', true)); });
+}
+
+/* ---------- archive: every approved offer, kept forever (also after OLX removed the listing) ---------- */
+async function apiList(path) { const r = await fetch('/api' + path); if (!r.ok) throw new Error('HTTP ' + r.status); return { list: await r.json(), total: +(r.headers.get('x-total-count') || 0) }; }
+async function viewArchive() {
+  app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
+  const [items, st] = await Promise.all([api('/items-lite'), api('/archive/status')]); refreshShell();
+  const f = { item: store.get('arc.item', ''), state: store.get('arc.state', ''), q: '', sort: store.get('arc.sort', 'new') }; let list = [], total = 0, busy = false;
+  const q = (off) => `/archive?limit=24&offset=${off}&sort=${f.sort}${f.item ? '&item=' + f.item : ''}${f.state ? '&state=' + f.state : ''}${f.q ? '&q=' + encodeURIComponent(f.q) : ''}`;
+  const card = (o, i) => {
+    const src = o.photo ? `/thumbs/${stemOf(o.photo)}.jpg` : (o.remote || '').replace(/;s=\d+x\d+/, ';s=480x360');
+    const chg = o.first_price && o.last_price && o.first_price !== o.last_price ? ((o.last_price - o.first_price) / o.first_price) * 100 : null;
+    return `<a class="panel offer hover arc" style="--i:${Math.min(i, 12)}" href="#/offer/${o.id}"><span class="ph ${src ? '' : 'none'}">${src ? `<img src="${esc(src)}" width="480" height="360" loading="lazy" decoding="async" alt="">` : ''}${o.photo_count > 1 ? `<span class="ct">${o.photo_count} 📷</span>` : ''}</span>
+      <div class="b"><span class="ti">${esc(o.title)}</span><div class="row between"><span class="pr">${o.last_price != null ? money(o.last_price, o.currency) : '—'}</span>${chg != null ? `<span class="delta ${chg < 0 ? 'down' : 'up'}">${chg < 0 ? '▼' : '▲'} ${Math.abs(chg).toFixed(1)}%</span>` : ''}</div>
+      <div class="meta"><span>${esc(o.items.join(' · '))}</span>${o.gone ? `<span class="tag gone">gone ${o.gone_at ? new Date(o.gone_at).toLocaleDateString('pl-PL') : ''}</span>` : '<span class="tag approved">live</span>'}${o.astatus === 'complete' ? '<span class="tag" title="Originals, JSON and page saved locally">saved ✓</span>' : '<span class="tag gone" title="Some files are still being saved or retried">archive incomplete</span>'}${o.year ? `<span class="tag yr">${o.year}</span>` : ''}</div></div></a>`;
+  };
+  const draw = () => {
+    $('#arc-grid').innerHTML = list.length ? list.map(card).join('') + (list.length < total ? `<div style="grid-column:1/-1;text-align:center"><button class="btn" id="arc-more">Show more <span class="muted">(${total - list.length} left)</span></button></div>` : '') : '<div class="empty-state" style="grid-column:1/-1">Nothing here yet. Approve offers and they are saved here permanently.</div>';
+    $('#arc-n').textContent = `${total} offer${total === 1 ? '' : 's'}`;
+  };
+  const load = async (more = false) => { if (busy) return; busy = true; try { const r = await apiList(q(more ? list.length : 0)); list = more ? list.concat(r.list) : r.list; total = r.total; draw(); } catch (e) { toast(e.message, true); } busy = false; };
+  app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Archive</h1><div class="muted">${st.complete} of ${st.approved} approved offers fully saved on this Mac${st.incomplete ? ` · <span style="color:var(--amber)">${st.incomplete} still saving</span>` : ''} · <span id="arc-n"></span></div></div></div>
+    <div class="arcbar"><input id="arc-q" type="search" placeholder="Search title, description, place…"><select id="arc-item"><option value="">All items</option>${items.map((i) => `<option value="${i.id}" ${String(i.id) === f.item ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select>
+      <select id="arc-sort">${[['new', 'Newest approved'], ['price', 'Price ↑'], ['last', 'Price ↓'], ['drop', 'Biggest price drop']].map(([k, l]) => `<option value="${k}" ${k === f.sort ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <div class="seg" id="arc-state">${[['', 'All'], ['active', 'Active'], ['gone', 'Gone']].map(([k, l]) => `<button data-s="${k}" class="${k === f.state ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="offers" id="arc-grid"></div></div>`;
+  let tm; $('#arc-q').oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { f.q = e.target.value.trim(); load(); }, 250); };
+  $('#arc-item').onchange = (e) => { f.item = e.target.value; store.set('arc.item', f.item); load(); };
+  $('#arc-sort').onchange = (e) => { f.sort = e.target.value; store.set('arc.sort', f.sort); load(); };
+  $('#arc-state').onclick = (e) => { const b = e.target.closest('[data-s]'); if (!b) return; f.state = b.dataset.s; store.set('arc.state', f.state); app.querySelectorAll('#arc-state button').forEach((x) => x.classList.toggle('on', x === b)); load(); };
+  $('#arc-grid').onclick = (e) => { if (e.target.closest('#arc-more')) load(true); };
+  await load();
 }
 
 /* ---------- settings: install + notifications ---------- */
@@ -435,7 +469,7 @@ async function resubscribe() { try { const st = await api('/push/status'); if (s
 
 async function viewSettings() {
   app.innerHTML = '<div class="skeleton" style="height:260px"></div>';
-  const [ps, status, badge] = await Promise.all([pushState(), api('/status'), api('/badge')]);
+  const [ps, status, badge, arch] = await Promise.all([pushState(), api('/status'), api('/badge'), api('/archive/status')]);
   refreshShell();
   const msg = {
     'needs-install': ['warn', 'Not installed to the Home Screen', 'On iPhone, notifications and the icon badge only work for the installed app. Install it first (steps below), open it from the Home Screen icon, then come back here.'],
@@ -456,6 +490,12 @@ async function viewSettings() {
       <p class="muted" style="margin:.5em 0 0">The badge shows the number of offers waiting for review (currently <b class="mono">${badge.count}</b>) — the same number as the Inbox. It updates when you open the app, after each approve/reject and, with notifications on, when new offers arrive while the app is closed.</p></div>
     <div class="panel"><h2>Install on iPhone</h2><ol><li>Open this address in <b>Safari</b> (over Tailscale).</li><li>Tap <b>Share</b> <span class="mono">⎙</span> → <b>Add to Home Screen</b> → Add.</li><li>Open olx·watch from the new Home Screen icon (not from Safari).</li><li>Come back to Settings → <b>Enable notifications</b> and allow.</li></ol>
       <div class="state ${isStandalone() ? 'ok' : 'warn'}"><i></i>${isStandalone() ? 'Running as installed app' : 'Running in the browser'}</div></div>
+    <div class="panel"><h2>Archive &amp; backups</h2>
+      <div class="state ${arch.incomplete ? 'warn' : 'ok'}"><i></i>${arch.complete} of ${arch.approved} approved offers fully saved${arch.incomplete ? ` · ${arch.incomplete} still saving` : ''}</div>
+      <p class="muted" style="margin:.5em 0">${(arch.bytes / 1e6).toFixed(0)} MB of originals, JSON and pages in <code>${esc(arch.dir)}</code>. Approved offers are never deleted, even when OLX removes the listing.</p>
+      <div class="state ${arch.backup?.at ? (arch.backup.ok ? 'ok' : 'bad') : 'warn'}"><i></i>${arch.backup?.at ? `Last backup ${ago(arch.backup.at)} · DB ${(arch.backup.db_bytes / 1e6).toFixed(1)} MB · ${(arch.backup.mirror_bytes / 1e6).toFixed(0)} MB of files${arch.backup.ok ? '' : ' — FAILED: ' + esc(arch.backup.error || '')}` : 'No backup yet (runs daily at 03:15)'}</div>
+      <p class="muted" style="margin:.4em 0 10px;font-size:12px">Backup folder: <code>${esc(arch.backup?.dir || '')}</code></p>
+      <div class="row"><button class="btn primary" id="exp-all">Export all approved offers</button><button class="btn" id="bak-now">Back up now</button></div><div id="exp-out" class="muted" style="font-size:12.5px;margin-top:8px"></div></div>
     <div class="panel"><h2>Speed on this device</h2><div id="speed" class="muted" style="font-size:12.5px">measuring…</div><button class="btn sm" id="speed-copy" style="margin-top:10px">Copy report</button></div>
     <div class="panel"><h2>Email</h2><div class="state ${status.mail.configured ? 'ok' : 'warn'}"><i></i>${status.mail.configured ? 'Configured' : 'Not configured (set RESEND_* in .env)'}</div></div></div>`;
   (async () => {
@@ -471,6 +511,8 @@ async function viewSettings() {
     const el = $('#speed'); if (el) el.innerHTML = lines.map((l) => esc(l)).join('<br>');
     $('#speed-copy')?.addEventListener('click', () => { const t = `olx·watch speed report ${new Date().toISOString()}\n${navigator.userAgent}\n` + lines.join('\n'); (navigator.clipboard?.writeText(t) ?? Promise.reject()).then(() => toast('Copied'), () => toast('Copy not available — select the text instead', true)); });
   })();
+  $('#exp-all')?.addEventListener('click', async (e) => { e.target.disabled = true; $('#exp-out').textContent = 'Exporting…'; try { const r = await api('/export', { method: 'POST', body: { zip: true } }); $('#exp-out').innerHTML = `Done: ${r.offers} offers, ${r.photos} photos<br><code>${esc(r.dir)}</code>${r.zip ? '<br><code>' + esc(r.zip) + '</code>' : ''}<br>Open <b>index.html</b> in that folder (works offline, no server).`; } catch (er) { $('#exp-out').textContent = er.message; } e.target.disabled = false; });
+  $('#bak-now')?.addEventListener('click', async (e) => { e.target.disabled = true; try { const r = await api('/backup', { method: 'POST', body: {} }); toast(r.ok ? `Backup done (${r.files_copied} new files)` : 'Backup failed: ' + r.error, !r.ok); } catch (er) { toast(er.message, true); } e.target.disabled = false; viewSettings(); });
   $('#p-on')?.addEventListener('click', async (e) => { e.target.disabled = true; try { await enablePush(ps.st); toast('Notifications enabled'); } catch (er) { toast(er.message, true); } viewSettings(); });
   $('#p-test')?.addEventListener('click', async (e) => { e.target.disabled = true; try { const r = await api('/push/test', { method: 'POST', body: {} }); toast(`Test sent to ${r.sent} device(s)`); } catch (er) { toast(er.message, true); } e.target.disabled = false; });
   $('#p-off')?.addEventListener('click', async () => { try { const sub = ps.sub; await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); toast('Notifications disabled on this device'); } catch (er) { toast(er.message, true); } viewSettings(); });
@@ -505,7 +547,7 @@ async function viewRoute() {
   cleanup(); const tRoute = performance.now();
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b, c] = h.split('/');
-  document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === 'settings' ? 'settings' : a === '' || a === 'item' ? 'dash' : '')));
+  document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === 'settings' ? 'settings' : a === 'archive' ? 'archive' : a === '' || a === 'item' ? 'dash' : '')));
   try {
     if (a === 'new') await viewWizard({ app, api, esc, money, toast, $ });
     else if (a === 'item' && b && c === 'edit') await viewWizard({ app, api, esc, money, toast, $ }, +b);
@@ -513,6 +555,7 @@ async function viewRoute() {
     else if (a === 'offer' && b) await viewOffer(b);
     else if (a === 'inbox' && b === 'deck') await viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump }, c || 'all');
     else if (a === 'inbox') await viewInbox();
+    else if (a === 'archive') await viewArchive();
     else if (a === 'settings') await viewSettings();
     else await viewDashboard();
   } catch (e) {

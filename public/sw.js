@@ -7,8 +7,8 @@ const SHELL_FILES = ['/', '/app.js', '/queue.js', '/wizard.js', '/chart.js', '/d
 const IMG_MAX = 150, API_MAX = 40;
 // read-only GETs that may be answered stale-while-revalidate (instant); everything else goes to the network (cache only as an offline fallback)
 const API_SWR = /^\/api\/(overview|status|items-lite|inbox|badge)(\?|$)/;
-const API_FALLBACK = /^\/api\/(overview|status|items(\/\d+)?(\/offers)?|offers\/[^/]+|categories|badge|inbox|items-lite)(\?|$)/;
-const NEVER = /^\/api\/(digest|new|push|mail|diag)/;
+const API_FALLBACK = /^\/api\/(overview|status|items(\/\d+)?(\/offers)?|offers\/[^/]+|categories|badge|inbox|items-lite|archive(\/status)?)(\?|$)/;
+const NEVER = /^\/api\/(digest|new|push|mail|diag|export|backup)/;
 
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => { const c = await caches.open(SHELL); await Promise.all(SHELL_FILES.map((u) => c.add(new Request(u, { cache: 'reload' })).catch(() => {}))); await self.skipWaiting(); })());

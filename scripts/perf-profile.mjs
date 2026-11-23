@@ -1,14 +1,15 @@
 // Client-side profile on an iPhone-class setup: headless Chrome, iPhone UA, CPU 4x slowdown, throttled network, service worker installed.
 // Runs against a throw-away server on a COPY of the production DB.   node scripts/perf-profile.mjs [--check] [--net 4g|3g] [--db copy.db]
 import { spawn } from 'node:child_process';
+import { makeDevData } from './lib/devdata.mjs';
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
-const CHECK = process.argv.includes('--check'), NET = arg('--net', '3g'), DB = arg('--db', 'data/olx-watch.db'), PORT = 4815, BASE = `http://localhost:${PORT}`, PBASE = 'http://localhost:4816';
+const CHECK = process.argv.includes('--check'), NET = arg('--net', '3g'), PORT = 4815, BASE = `http://localhost:${PORT}`, PBASE = 'http://localhost:4816';
 const NETS = { '4g': { latency: 170, down: 9e6 / 8, up: 4e6 / 8 }, '3g': { latency: 150, down: 1.6e6 / 8, up: 0.75e6 / 8 }, 'lte100': { latency: 100, down: 5e6 / 8, up: 2e6 / 8 } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 import { slowProxy } from './slowproxy.mjs';
 import { copyFileSync, mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
-const tmp = mkdtempSync(join(tmpdir(), 'olxw-perf-')); copyFileSync(DB, `${tmp}/db.sqlite`);
-const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DB: `${tmp}/db.sqlite`, OLX_WATCH_SCHEDULE: 'off', BASE_URL: BASE } });
+const dev = makeDevData('olxw-perf-'); const tmp = dev.dir;
+const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DATA: tmp, OLX_WATCH_DB: dev.db, OLX_WATCH_SCHEDULE: 'off', OLX_WATCH_NO_ARCHIVE_WORKER: '1', BASE_URL: BASE, OLX_WATCH_BACKUPS: `${tmp}/backups`, OLX_WATCH_EXPORTS: `${tmp}/exports` } });
 for (let i = 0; i < 60; i++) { try { if ((await fetch(BASE + '/healthz')).ok) break; } catch {} await sleep(200); }
 const proxy = slowProxy(4816, PORT, { rttMs: NETS[NET].latency, downBps: NETS[NET].down });
 const port = 9800 + Math.floor(Math.random() * 100);

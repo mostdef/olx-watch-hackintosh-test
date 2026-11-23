@@ -1,13 +1,13 @@
 // E2E: real touch taps (Input.dispatchTouchEvent) on every Reject/Approve control, iPhone UA, service worker installed, copy of the DB.
 // Asserts server state and UI after each tap and reports console errors / failed requests.   node scripts/e2e-reject.mjs [--db file]
 import { spawn } from 'node:child_process';
+import { makeDevData } from './lib/devdata.mjs';
 import { copyFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const DB = process.argv.includes('--db') ? process.argv[process.argv.indexOf('--db') + 1] : 'data/olx-watch.db';
 const PORT = 4817, BASE = `http://localhost:${PORT}`, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const tmp = mkdtempSync(join(tmpdir(), 'olxw-e2e-')); copyFileSync(DB, `${tmp}/db.sqlite`);
-const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DB: `${tmp}/db.sqlite`, OLX_WATCH_SCHEDULE: 'off', BASE_URL: BASE } });
+const dev = makeDevData('olxw-e2e-'); const tmp = dev.dir;
+const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DATA: tmp, OLX_WATCH_DB: dev.db, OLX_WATCH_SCHEDULE: 'off', OLX_WATCH_NO_ARCHIVE_WORKER: '1', BASE_URL: BASE, OLX_WATCH_BACKUPS: `${tmp}/backups`, OLX_WATCH_EXPORTS: `${tmp}/exports` } });
 for (let i = 0; i < 60; i++) { try { if ((await fetch(BASE + '/healthz')).ok) break; } catch {} await sleep(200); }
 const cport = 9900 + Math.floor(Math.random() * 90);
 const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${cport}`, `--user-data-dir=${tmp}/prof`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });

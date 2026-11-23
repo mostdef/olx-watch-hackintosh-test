@@ -21,6 +21,9 @@ import { health, healthReport } from './health.ts';
 import { log } from './log.ts';
 import { pendingCount } from './core/alerts.ts';
 import { dataVersion, bump } from './core/version.ts';
+import { archiveDir, archivedPhotos, archiveStats, enqueueArchive, runArchiveWorker } from './archive.ts';
+import { ARCHIVE_DIR } from './db.ts';
+import { backupStatus } from './backup.ts';
 import { moveOffer, undoMove, moveTargets, MoveError } from './core/moves.ts';
 import { getPushConfig, pushStatus, saveSubscription, removeSubscription, sendTestPush, validateSubscription, type PushDeps } from './push/service.ts';
 import { getMailConfig, type MailConfig } from './mail/config.ts';
@@ -90,7 +93,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
 
   // cheap liveness/health probe: no heavy DB work
-  app.get('/healthz', (c) => c.json(healthReport(db, { photoQueue: photoQueueSize(), mail: mailStatus(db, mailCfg), scanRunning: runningItems() })));
+  app.get('/healthz', (c) => c.json(healthReport(db, { photoQueue: photoQueueSize(), mail: mailStatus(db, mailCfg), scanRunning: runningItems(), archive: archiveStats(db), backup: backupStatus(db) })));
 
   const counts = (itemId: number) => {
     const rows = db.prepare(`SELECT status, removed_at IS NOT NULL AS gone, out_of_scope AS oos, COUNT(*) c FROM offer_items WHERE item_id=? GROUP BY 1,2,3`).all(itemId) as any[];
@@ -163,6 +166,36 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const kb = Math.max(1, Math.min(2048, Number(c.req.query('kb')) || 5));
     return new Response(randomBytes(kb * 1024), { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-encoding': 'identity' } });
   });
+
+  // ---- archive: everything approved, kept forever (incl. offers gone from OLX) ----
+  app.get('/api/archive/status', (c) => c.json({ ...archiveStats(db), backup: backupStatus(db) }));
+  app.get('/api/archive', (c) => {
+    const q = (k: string) => c.req.query(k);
+    const limit = Math.max(1, Math.min(100, Number(q('limit')) || 24)), offset = Math.max(0, Number(q('offset')) || 0);
+    const where: string[] = []; const args: any[] = [];
+    if (q('item')) { where.push('EXISTS (SELECT 1 FROM offer_items x WHERE x.offer_id=o.id AND x.status=\'approved\' AND x.item_id=?)'); args.push(Number(q('item'))); }
+    if (q('q')) { where.push('(o.title LIKE ? OR o.description LIKE ? OR o.location LIKE ?)'); const l = `%${q('q')!.replace(/[%_]/g, '')}%`; args.push(l, l, l); }
+    const having: string[] = [];
+    if (q('state') === 'active') having.push('SUM(oi.removed_at IS NULL) > 0'); else if (q('state') === 'gone') having.push('SUM(oi.removed_at IS NULL) = 0');
+    const order = { new: 'MIN(oi.decided_at) DESC', price: '(last_price IS NULL), last_price ASC', last: '(last_price IS NULL), last_price DESC', drop: '(chg IS NULL), chg ASC' }[q('sort') ?? 'new'] ?? 'MIN(oi.decided_at) DESC';
+    const base = `FROM offers o JOIN offer_items oi ON oi.offer_id=o.id AND oi.status='approved' JOIN items i ON i.id=oi.item_id LEFT JOIN archive a ON a.offer_id=o.id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} GROUP BY o.id ${having.length ? 'HAVING ' + having.join(' AND ') : ''}`;
+    const total = (db.prepare(`SELECT COUNT(*) c FROM (SELECT o.id ${base})`).get(...args) as any).c as number;
+    const rows = db.prepare(`SELECT o.id, o.title, o.currency, o.location, o.year, o.first_seen, o.last_seen, o.photos_local, o.photos_remote, a.status AS astatus, a.photos_saved, a.photos_total,
+        group_concat(DISTINCT i.name) AS items, MAX(oi.removed_at) AS gone_at, SUM(oi.removed_at IS NULL) AS live_links, MIN(oi.decided_at) AS approved_at,
+        (SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at DESC LIMIT 1) AS last_price,
+        (SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at ASC LIMIT 1) AS first_price,
+        ((SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at DESC LIMIT 1) * 1.0 / NULLIF((SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at ASC LIMIT 1), 0) - 1) AS chg
+      ${base} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`).all(...args) as any[];
+    const list = rows.map((r) => { const l: string[] = JSON.parse(r.photos_local || '[]'), rm: string[] = JSON.parse(r.photos_remote || '[]'); const ap = archivedPhotos(r.id); const { photos_local, photos_remote, ...rest } = r;
+      return { ...rest, gone: r.live_links === 0, items: String(r.items ?? '').split(','), photo: ap[0] ? `${r.id}/${ap[0]}` : l[0] ?? null, remote: rm[0] ? rm[0] : null, photo_count: Math.max(ap.length, l.length, rm.length) }; });
+    c.header('x-total-count', String(total));
+    return c.json(list);
+  });
+  app.post('/api/export', async (c) => {
+    const b = await c.req.json().catch(() => ({})); const { exportArchive } = await import('./export.ts');
+    try { const r = await exportArchive(db, { itemId: b.item ? Number(b.item) : undefined, zip: !!b.zip }); return c.json(r); } catch (e) { return c.json({ error: (e as Error).message }, 500); }
+  });
+  app.post('/api/backup', async (c) => { const { runBackup } = await import('./backup.ts'); try { return c.json(await runBackup(db)); } catch (e) { return c.json({ error: (e as Error).message }, 500); } });
 
   // light item list for jump menus (name + pending count)
   app.get('/api/items-lite', (c) => c.json((db.prepare('SELECT id, name FROM items ORDER BY name').all() as any[]).map((i) => ({ ...i, pending: counts(i.id).pending }))));
@@ -393,7 +426,8 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const links = db.prepare(`SELECT oi.item_id, i.name AS item_name, oi.status, oi.decided_at, oi.first_seen, oi.last_seen, oi.removed_at, oi.out_of_scope, oi.moved_from
       FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=?`).all(row.id);
     const moves = db.prepare(`SELECT m.id, m.at, m.mode, m.undone_at, m.from_item, m.to_item, fi.name AS from_name, ti.name AS to_name FROM offer_moves m LEFT JOIN items fi ON fi.id=m.from_item LEFT JOIN items ti ON ti.id=m.to_item WHERE m.offer_id=? ORDER BY m.id DESC`).all(row.id);
-    return c.json({ offer: offerRow(row), history, links, baselines, moves });
+    const arow = db.prepare('SELECT status, photos_saved, photos_total, html_state, bytes, attempts, error, completed_at FROM archive WHERE offer_id=?').get(row.id) as any;
+    return c.json({ offer: offerRow(row), history, links, baselines, moves, archive: arow ? { ...arow, photos: archivedPhotos(row.id) } : null });
   });
 
   let bg: Promise<unknown> | null = null;
@@ -418,7 +452,17 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     try {
       const data = await readFile(abs);
       return new Response(data, { headers: { 'content-type': MIME[extname(abs)] ?? 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } });
-    } catch { return c.text('not found', 404); }
+    } catch {
+      const m = /^([\w-]+)\/(\d+)\./.exec(rel); const af = m && archivedPhotos(m[1]).find((f) => parseInt(f) === Number(m[2]));
+      if (af) return new Response(await readFile(`${archiveDir(m![1])}/photos/${af}`), { headers: { 'content-type': MIME[extname(af)] ?? 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } });
+      return c.text('not found', 404);
+    }
+  });
+  // the permanent archive: originals saved for every approved offer
+  app.get('/archive/*', async (c) => {
+    const rel = normalize(decodeURIComponent(c.req.path.replace(/^\/archive\//, '')));
+    if (rel.startsWith('..') || !/^[\w-]+\/photos\/\d+\.(jpg|png|webp)$/.test(rel)) return c.text('not found', 404);
+    try { return new Response(await readFile(`${ARCHIVE_DIR}/${rel}`), { headers: { 'content-type': MIME[extname(rel)] ?? 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } }); } catch { return c.text('not found', 404); }
   });
 
   // small thumbnails for list pages (generated on first request if missing); immutable like the originals
@@ -430,7 +474,11 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const row = db.prepare('SELECT photos_local FROM offers WHERE id=?').get(rel.split('/')[0]) as any;
     const stem = rel.replace(/(\.[ms])?\.jpg$/, '');
     const orig = row ? (JSON.parse(row.photos_local) as string[]).find((f) => f.replace(/\.[a-z0-9]+$/i, '') === stem) : null;
-    const out = orig ? await ensureThumb(orig, size) : null;
+    let out = orig ? await ensureThumb(orig, size) : null;
+    if (!out) { // the photo store lost it (or never had it): derive from the permanent archive copy
+      const [oid, n] = stem.split('/'); const af = archivedPhotos(oid).find((f) => parseInt(f) === Number(n));
+      if (af) out = await ensureThumb(`${oid}/${af}`, size, `${archiveDir(oid)}/photos/${af}`);
+    }
     if (!out) return c.text('not found', 404);
     return new Response(await readFile(out), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } });
   });
@@ -455,7 +503,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   return app;
 }
 
-void THUMB_DIR;
+void THUMB_DIR; void enqueueArchive; void runArchiveWorker;
 const gz = promisify(gzip), br = promisify(brotliCompress);
 const COMPRESSIBLE = /\.(html|js|css|svg|webmanifest|json)$/;
 const staticCache = new Map<string, { sig: string; raw: Buffer; gz?: Buffer; br?: Buffer }>();

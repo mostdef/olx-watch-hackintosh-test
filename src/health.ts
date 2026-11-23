@@ -26,7 +26,7 @@ export const lagSnapshot = () => ({
   max_ms: Math.round(Math.max(windowMax, hist.max / 1e6)),
 });
 
-export function healthReport(db: DB, extra: { photoQueue: number; mail: unknown; scanRunning: number[] }) {
+export function healthReport(db: DB, extra: { photoQueue: number; mail: unknown; scanRunning: number[]; archive?: unknown; backup?: unknown }) {
   const lastRun = db.prepare('SELECT id,item_id,started_at,finished_at,status,message FROM scrape_runs ORDER BY id DESC LIMIT 1').get() as any;
   const mem = process.memoryUsage();
   return {
@@ -35,7 +35,7 @@ export function healthReport(db: DB, extra: { photoQueue: number; mail: unknown;
     loop: lagSnapshot(),
     queues: { photos: extra.photoQueue, thumbs: thumbQueueDepth(), repair_running: counters.repairRunning, step: counters.bootStep },
     scan: { running_items: extra.scanRunning, last: lastRun ?? null },
-    mail: extra.mail,
+    mail: extra.mail, archive: extra.archive, backup: extra.backup,
     requests: { total: counters.requests, slow: counters.slowRequests },
   };
 }

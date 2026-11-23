@@ -2,8 +2,10 @@
 import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { log } from './log.ts';
 import sharp from 'sharp';
 import { DATA_DIR, PHOTO_DIR, type DB } from './db.ts';
+import { assertDeletable, isProtectedOffer } from './archive.ts';
 
 sharp.concurrency(2);            // at most 2 libvips threads: never starve the event loop / other work
 sharp.cache({ memory: 48, files: 0, items: 100 }); // bound libvips' cache (RSS)
@@ -40,14 +42,14 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
 }
 export const thumbQueueDepth = () => waiters.length + active;
 /** Create (or reuse) the ~480px JPEG thumbnail of a stored photo. Returns its path or null if the source is unusable. */
-export function ensureThumb(rel: string, size: ThumbSize | boolean = 'thumb'): Promise<string | null> {
+export function ensureThumb(rel: string, size: ThumbSize | boolean = 'thumb', srcAbs?: string): Promise<string | null> {
   const sz: ThumbSize = size === true ? 'medium' : size === false ? 'thumb' : size; const medium = sz === 'medium';
   const out = thumbFile(rel, sz);
   if (existsSync(out)) return Promise.resolve(out);
   let p = inflight.get(out);
   if (!p) {
     p = slot(async () => {
-      const src = `${PHOTO_DIR}/${rel}`;
+      const src = srcAbs ?? `${PHOTO_DIR}/${rel}`;
       if (!existsSync(src) || !isImageFile(src)) return null;
       try {
         const buf = await sharp(await readFile(src)).rotate()
@@ -64,6 +66,11 @@ export function ensureThumb(rel: string, size: ThumbSize | boolean = 'thumb'): P
 }
 
 const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
+/** The ONLY way this module deletes folders: refuses archive paths and anything belonging to an approved/archived offer. */
+function guardedRm(db: DB, path: string): boolean {
+  try { assertDeletable(db, path); } catch (e) { log('warn', 'delete refused by archive guard', { path, reason: (e as Error).message }); return false; }
+  rmSync(path, { recursive: true, force: true }); return true;
+}
 const kvGet = (db: DB, k: string) => (db.prepare('SELECT value v FROM kv WHERE key=?').get(k) as any)?.v as string | undefined;
 const kvSet = (db: DB, k: string, v: string) => db.prepare('INSERT INTO kv (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, v);
 
@@ -89,8 +96,9 @@ export async function repairPhotos(db: DB, opts: { removeOrphans?: boolean; full
       checked++;
       if (!isImageFile(path)) { bad = true; break; }
     }
+    if (bad && isProtectedOffer(db, r.id)) { log('warn', 'corrupt photo of an approved offer left in place (archive copy is separate)', { offer: r.id }); continue; }
     if (bad) {
-      rmSync(`${PHOTO_DIR}/${r.id}`, { recursive: true, force: true }); rmSync(`${THUMB_DIR}/${r.id}`, { recursive: true, force: true });
+      guardedRm(db, `${PHOTO_DIR}/${r.id}`); rmSync(`${THUMB_DIR}/${r.id}`, { recursive: true, force: true });
       reset.run(r.id); offersReset++;
       if (offersReset > 50 && offersReset > rows.length / 2) throw new Error('repairPhotos: more than half of all offers look corrupt — refusing to continue (check OLX_WATCH_DATA)');
     }
@@ -99,7 +107,7 @@ export async function repairPhotos(db: DB, opts: { removeOrphans?: boolean; full
   // orphan folders are only removed on explicit request (never automatically: a wrong DB/dir pairing would wipe real photos)
   if (opts.removeOrphans && existsSync(PHOTO_DIR)) {
     const known = new Set((db.prepare('SELECT id FROM offers').all() as { id: string }[]).map((r) => r.id));
-    for (const d of readdirSync(PHOTO_DIR)) if (!known.has(d)) { rmSync(`${PHOTO_DIR}/${d}`, { recursive: true, force: true }); rmSync(`${THUMB_DIR}/${d}`, { recursive: true, force: true }); orphansRemoved++; }
+    for (const d of readdirSync(PHOTO_DIR)) if (!known.has(d) && !isProtectedOffer(db, d)) { if (guardedRm(db, `${PHOTO_DIR}/${d}`)) { rmSync(`${THUMB_DIR}/${d}`, { recursive: true, force: true }); orphansRemoved++; } }
   }
   kvSet(db, 'photos_repair_at', String(started));
   return { checked, offersReset, orphansRemoved };

@@ -4,6 +4,9 @@ loadDotEnv();
 import { openDb } from './db.ts';
 import { scanHooks } from './scraper.ts';
 import { startMail, sendAlertForItem } from './mail/service.ts';
+import { hooks } from './core/hooks.ts';
+import { enqueueArchive, backfillArchive, runArchiveWorker, refreshSnapshots } from './archive.ts';
+import { backupIfDue } from './backup.ts';
 import { getPushConfig, startPush, sendPushAlert } from './push/service.ts';
 import { repairPhotos, backfillThumbs } from './photos.ts';
 import { seedItems } from './seed.ts';
@@ -22,7 +25,9 @@ const client = new OlxClient();
 const mailCfg = getMailConfig();
 const pushCfg = getPushConfig();
 const app = createApp(db, client, mailCfg, { cfg: pushCfg });
-scanHooks.afterScan = async (id) => { await Promise.allSettled([sendAlertForItem(db, id, { cfg: mailCfg }), sendPushAlert(db, id, { cfg: pushCfg })]); };
+const archiveNet = process.env.OLX_WATCH_NO_ARCHIVE_WORKER !== '1'; // test servers must not download from OLX
+hooks.onApproved = (offerId) => { try { enqueueArchive(db, offerId); if (archiveNet) setTimeout(() => runArchiveWorker(db, client).catch(() => {}), 300); } catch (e) { log('error', 'archive enqueue failed', { error: String(e) }); } };
+scanHooks.afterScan = async (id) => { try { refreshSnapshots(db, id); } catch { /* never break a scan */ } await Promise.allSettled([sendAlertForItem(db, id, { cfg: mailCfg }), sendPushAlert(db, id, { cfg: pushCfg })]); };
 const port = Number(process.env.PORT ?? 4747);
 const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
   resetLag(); // lag stats start now: module loading before this point is not request-affecting
@@ -42,6 +47,11 @@ const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
   }, 3000);
   startMail(db, { cfg: mailCfg });
   startPush(db, { cfg: pushCfg });
+  // permanent archive of approved offers: backfill what is missing, then retry anything incomplete every few minutes
+  { const n = backfillArchive(db); if (n) log('info', 'archive backfill queued', { offers: n }); }
+  if (archiveNet) { setTimeout(() => runArchiveWorker(db, client).catch(() => {}), 8000); setInterval(() => { runArchiveWorker(db, client).catch(() => {}); }, 120_000).unref(); }
+  let backing = false; // daily backup (03:15), never overlapping, never blocking (copies yield)
+  setInterval(() => { if (backing) return; backing = true; backupIfDue(db).catch((e) => log('error', 'backup tick failed', { error: String(e) })).finally(() => { backing = false; }); }, 60_000).unref();
 }) as import('node:http').Server;
 // keep-alive must outlive the Tailscale/HTTPS proxy's idle timeout, otherwise the proxy reuses a connection we already closed (-> stalled loads)
 server.keepAliveTimeout = 120_000; server.headersTimeout = 125_000; server.requestTimeout = 130_000;

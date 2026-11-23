@@ -9,6 +9,9 @@ export const DATA_DIR = resolve(process.env.OLX_WATCH_DATA ?? 'data');
 export const DB_PATH = resolve(process.env.OLX_WATCH_DB ?? `${DATA_DIR}/olx-watch.db`);
 export const PHOTO_DIR = resolve(process.env.OLX_WATCH_PHOTOS ?? `${DATA_DIR}/photos`);
 export const CACHE_DIR = resolve(process.env.OLX_WATCH_CACHE ?? `${DATA_DIR}/cache`);
+export const ARCHIVE_DIR = resolve(process.env.OLX_WATCH_ARCHIVE ?? `${DATA_DIR}/archive`);
+export const BACKUP_DIR = resolve(process.env.OLX_WATCH_BACKUPS ?? `${process.env.HOME ?? '.'}/olx-watch-backups`);
+export const EXPORT_DIR = resolve(process.env.OLX_WATCH_EXPORTS ?? `${process.env.HOME ?? '.'}/Documents/olx-watch-exports`);
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS items (
@@ -103,6 +106,13 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
   message TEXT
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+-- permanent local copy of every approved offer: originals, JSON snapshot, raw page; incomplete ones are retried with backoff
+CREATE TABLE IF NOT EXISTS archive (
+  offer_id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending',   -- pending | complete | incomplete
+  attempts INTEGER NOT NULL DEFAULT 0, next_try TEXT,
+  photos_total INTEGER NOT NULL DEFAULT 0, photos_saved INTEGER NOT NULL DEFAULT 0, json_ok INTEGER NOT NULL DEFAULT 0, html_state TEXT, -- saved | gone
+  bytes INTEGER NOT NULL DEFAULT 0, error TEXT, created_at TEXT NOT NULL, updated_at TEXT, completed_at TEXT
+);
 CREATE TABLE IF NOT EXISTS push_subscriptions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   endpoint TEXT NOT NULL UNIQUE,

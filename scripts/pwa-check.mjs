@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { stallProxy } from './stallproxy.mjs';
 // Starts its own throw-away server (demo DB, port 4811) so it can really take the server down for the offline checks.
 const PORT = 4811, BASE = `http://localhost:${PORT}`, SHOTS = process.argv[2];
-const startServer = () => spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DB: 'data/demo.db', OLX_WATCH_SCHEDULE: 'off', BASE_URL: BASE } });
+const startServer = () => spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DB: 'data/demo.db', OLX_WATCH_SCHEDULE: 'off', OLX_WATCH_NO_ARCHIVE_WORKER: '1', BASE_URL: BASE } });
 let server = startServer();
 for (let i = 0; i < 50; i++) { try { if ((await fetch(BASE + '/healthz')).ok) break; } catch {} await sleep0(200); }
 function sleep0(ms) { return new Promise((r) => setTimeout(r, ms)); }

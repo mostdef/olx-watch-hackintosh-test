@@ -224,3 +224,7 @@ body.deck-open .tabbar { display: none; } body.deck-open main { padding-bottom: 
 #ptr { position: fixed; left: 0; right: 0; top: calc(var(--hdr-h, 52px) + 44px); z-index: 11; display: flex; justify-content: center; pointer-events: none; height: 0; } #ptr .pill-ptr { transform: translate3d(0, -56px, 0); opacity: 0; display: inline-flex; align-items: center; gap: 8px; background: rgba(8,12,20,.92); border: 1px solid rgba(94,224,255,.4); border-radius: 99px; padding: 6px 14px; font: 600 12px var(--sans); color: var(--cyan); box-shadow: 0 8px 24px rgba(0,0,0,.5); } #ptr .arr { display: inline-block; transition: transform .15s; } #ptr.armed .arr { transform: rotate(180deg); } #ptr.busy .arr { animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 html, body { overscroll-behavior-y: contain; }
+
+/* archive page */
+.arcbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .arcbar input[type=search] { flex: 1 1 200px; min-width: 0; } .arcbar select { width: auto; flex: 0 1 auto; max-width: 48%; }
+.offer.arc { text-decoration: none; color: var(--text); } .offer.arc:hover { text-decoration: none; } .offer.arc .ph { cursor: pointer; }

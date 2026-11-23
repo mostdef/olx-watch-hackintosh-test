@@ -84,7 +84,7 @@ export async function viewWizard(ctx, itemId) {
       <label class="f full"><span>Exclude if title contains (optional)</span><input id="w-exc" value="${esc(f.exclude_terms ?? '')}" placeholder="czesci,silnik,kufer"><small>Comma-separated, <b>any</b> match drops the offer. One-tap suggestions for this category:</small></label>
       <div class="chips full" id="w-chips">${chipHtml()}</div>
       <label class="f"><span>Result pages per scan (×40)</span><input id="w-pages" type="number" min="1" max="10" value="${f.max_pages ?? 4}"></label>
-      <div class="f"><span style="display:block;margin-bottom:6px">Options</span>
+      <div class="f full"><span style="display:block;margin-bottom:6px">Options</span>
         <label class="chk"><input type="checkbox" id="w-en" ${f.enabled ? 'checked' : ''}> Scan automatically</label>
         <label class="chk"><input type="checkbox" id="w-mute" ${f.muted ? 'checked' : ''}> Mute new-offer email alerts</label></div>
     </div>`;

@@ -49,6 +49,16 @@ fills a throw-away DB with 100 days of **fake** history (offers titled `[DEMO]`)
 The server binds 127.0.0.1 only. To reach it from your phone, expose it inside your tailnet (never public): `tailscale serve --bg 4747`
 (not `tailscale funnel`), then open `https://<machine>.<tailnet>.ts.net`. Undo with `tailscale serve --https=443 off`.
 
+## Adding / editing a tracked item
+**Track item** (dashboard) opens a 4-step flow, phone-friendly: 1 name + search words (or paste an OLX search link, which is parsed into query/category/city/price/condition) →
+2 OLX category (browse the tree or search it; the tree is OLX's own category data, fetched once and cached 7 days in `data/categories.json`, with a bundled snapshot as offline fallback) →
+3 filters (price range, condition, city + radius, must-contain / exclude terms with one-tap Polish chips per category, pages per scan) →
+4 live preview (one OLX page, nothing stored: total count, first 12 results, how many your filters drop and why, the exact OLX URL). **Save** creates the item and immediately queues its opening-snapshot scan; photos follow in the background.
+**Edit search** on an item page reuses the same form. The item page always shows the exact OLX search URL with an **Open on OLX** link.
+- Notes: *condition* is applied by olx-watch to offers that state it (OLX's state parameter differs per category and breaks result pages where unsupported, so it is not put in the scan URL); city/radius use OLX's `/<city>/` path and `search[dist]`.
+- Validation: name and search words required, duplicate names refused, min ≤ max price; a search with zero results warns but can be saved.
+- **Changing the scope never deletes history.** Stored offers that fail the new terms/price/condition are flagged *out of scope* immediately; offers a changed query/category/city no longer returns are flagged by the next complete scan (instead of being marked "gone"). Flagged offers keep their data and price history, show in an **Out of scope** tab, and are excluded from graphs, stats, digests and the inbox until you re-approve them (or the search returns them again). Offers that sell between an edit and the next scan may be labelled out-of-scope rather than gone.
+
 ## Opening snapshot
 History starts at each item's **first scan** — that pass is its *opening snapshot* (stored as `items.baseline_at`; marked on the charts and in
 the offer price table). Every offer found then is archived with its price; once you approve offers, the item page shows a box/strip plot of

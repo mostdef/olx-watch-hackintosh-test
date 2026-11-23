@@ -170,3 +170,10 @@ test('client caches pages within TTL', async () => {
   await c.getHtml('https://www.olx.pl/a'); const second = await c.getHtml('https://www.olx.pl/a');
   assert.equal(n, 1); assert.ok(second.cached);
 });
+
+test('offer lines are clipped to the range with a carry-in point', async () => {
+  const { clipToRange } = await import('../src/core/stats.ts');
+  assert.deepEqual(clipToRange([[1, 10], [5, 20], [9, 30]], 6), [[6, 20], [9, 30]]);
+  assert.deepEqual(clipToRange([[7, 10]], 6), [[7, 10]]);
+  assert.deepEqual(clipToRange([[1, 10]], null), [[1, 10]]);
+});

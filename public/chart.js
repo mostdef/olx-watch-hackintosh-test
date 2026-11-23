@@ -1,0 +1,128 @@
+// Minimal dependency-free SVG time-series chart: gridlines, step/linear lines, area fill, hover crosshair + tooltip.
+const NS = 'http://www.w3.org/2000/svg';
+const el = (n, a = {}, p) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); p && p.appendChild(e); return e; };
+
+export function niceTicks(min, max, n = 4) {
+  if (min === max) { const d = Math.abs(min) * 0.1 || 1; min -= d; max += d; }
+  const span = max - min, raw = span / n, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+  const out = []; for (let v = lo; v <= hi + step / 2; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+
+const dayFmt = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short' });
+const timeFmt = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const monFmt = new Intl.DateTimeFormat('pl-PL', { month: 'short', year: '2-digit' });
+
+function timeTicks(t0, t1, n) {
+  const span = t1 - t0, out = [];
+  const steps = [3600e3, 6 * 3600e3, 12 * 3600e3, 864e5, 2 * 864e5, 7 * 864e5, 14 * 864e5, 30 * 864e5, 91 * 864e5];
+  const step = steps.find((s) => span / s <= n) ?? steps.at(-1);
+  const off = new Date(t0).getTimezoneOffset() * 60e3;
+  for (let t = Math.ceil((t0 - off) / step) * step + off; t <= t1; t += step) out.push(t);
+  return { ticks: out, step };
+}
+
+/**
+ * opts: { series:[{key,label,color,points:[[t,v]],width,dash,step,opacity,area,hoverable,dots}], height, yFmt, compact, yMin0 }
+ * Returns {update(opts), destroy()}.
+ */
+export function lineChart(root, opts) {
+  root.classList.add('chart');
+  root.innerHTML = '';
+  const svg = el('svg', { role: 'img', 'aria-label': opts.aria || 'chart' });
+  const tip = document.createElement('div'); tip.className = 'chart-tip';
+  root.append(svg, tip);
+  let o = opts, W = 0, H = 0, geo = null;
+
+  const draw = () => {
+    W = root.clientWidth; H = o.height || 260;
+    if (!W) return;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('height', H); svg.innerHTML = '';
+    const all = o.series.flatMap((s) => s.points);
+    const m = o.compact ? { l: 8, r: 8, t: 8, b: 4 } : { l: 58, r: 14, t: 12, b: 26 };
+    if (!all.length) { const t = el('text', { x: W / 2, y: H / 2, class: 'empty', 'text-anchor': 'middle' }, svg); t.textContent = o.empty || 'No data in this range yet'; geo = null; return; }
+    let t0 = Math.min(...all.map((p) => p[0])), t1 = Math.max(...all.map((p) => p[0]));
+    if (o.tMin != null) t0 = Math.min(t0, o.tMin); if (o.tMax != null) t1 = Math.max(t1, o.tMax);
+    if (t0 === t1) { t0 -= 36e5 * 6; t1 += 36e5 * 6; }
+    const main = o.series.filter((s) => !s.background);
+    const yv = (main.length ? main : o.series).flatMap((s) => s.points.map((p) => p[1]));
+    let v0 = Math.min(...yv), v1 = Math.max(...yv);
+    if (o.series.some((s) => s.background) && o.includeBackgroundInScale) { const b = o.series.filter((s) => s.background).flatMap((s) => s.points.map((p) => p[1])); v0 = Math.min(v0, ...b); v1 = Math.max(v1, ...b); }
+    const pad = (v1 - v0) * 0.12 || v1 * 0.05 || 1; v0 -= pad; v1 += pad; if (o.yMin0) v0 = Math.max(0, v0);
+    const yt = niceTicks(v0, v1, o.compact ? 2 : 4);
+    v0 = Math.min(v0, yt[0]); v1 = Math.max(v1, yt.at(-1));
+    const x = (t) => m.l + ((t - t0) / (t1 - t0)) * (W - m.l - m.r);
+    const y = (v) => m.t + (1 - (v - v0) / (v1 - v0)) * (H - m.t - m.b);
+    geo = { x, y, t0, t1, m };
+
+    const defs = el('defs', {}, svg);
+    const glow = el('filter', { id: 'glow' + (o.id || ''), x: '-20%', y: '-20%', width: '140%', height: '140%' }, defs);
+    el('feGaussianBlur', { stdDeviation: '2.5', result: 'b' }, glow);
+    const mg = el('feMerge', {}, glow); el('feMergeNode', { in: 'b' }, mg); el('feMergeNode', { in: 'SourceGraphic' }, mg);
+
+    if (!o.compact) {
+      const g = el('g', { class: 'grid' }, svg);
+      for (const v of yt) { if (v < v0 || v > v1) continue; el('line', { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }, g); const t = el('text', { x: m.l - 8, y: y(v) + 4, 'text-anchor': 'end' }, g); t.textContent = o.yFmt ? o.yFmt(v) : v; }
+      const { ticks, step } = timeTicks(t0, t1, Math.max(3, Math.floor(W / 110)));
+      for (const t of ticks) { const tx = el('text', { x: x(t), y: H - 6, 'text-anchor': 'middle' }, g); tx.textContent = step >= 91 * 864e5 ? monFmt.format(t) : dayFmt.format(t); el('line', { x1: x(t), x2: x(t), y1: m.t, y2: H - m.b, class: 'v' }, g); }
+    }
+    const gl = el('g', {}, svg);
+    // draw background (individual offers) first, then main series
+    const order = [...o.series.filter((s) => s.background), ...o.series.filter((s) => !s.background)];
+    for (const s of order) {
+      if (!s.points.length) continue;
+      let d = '';
+      s.points.forEach((p, i) => {
+        const px = x(p[0]), py = y(p[1]);
+        if (i === 0) d += `M${px},${py}`;
+        else d += s.step ? `H${px}V${py}` : `L${px},${py}`;
+      });
+      if (s.endAt != null) d += `H${x(s.endAt)}`;
+      if (s.area) {
+        const gid = `ar${o.id || ''}${s.key}`;
+        const lg = el('linearGradient', { id: gid, x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+        el('stop', { offset: '0', 'stop-color': s.color, 'stop-opacity': 0.28 }, lg); el('stop', { offset: '1', 'stop-color': s.color, 'stop-opacity': 0 }, lg);
+        const last = s.points.at(-1);
+        el('path', { d: `${d}L${x(s.endAt ?? last[0])},${H - m.b}L${x(s.points[0][0])},${H - m.b}Z`, fill: `url(#${gid})`, stroke: 'none' }, gl);
+      }
+      const path = el('path', { d, fill: 'none', stroke: s.color, 'stroke-width': s.width || 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', opacity: s.opacity ?? 1, class: 'ln' + (s.background ? ' bg' : ''), 'data-key': s.key }, gl);
+      if (s.dash) path.setAttribute('stroke-dasharray', s.dash);
+      if (s.glow) path.setAttribute('filter', `url(#glow${o.id || ''})`);
+      if (s.dots || s.points.length === 1) for (const p of s.points) el('circle', { cx: x(p[0]), cy: y(p[1]), r: s.points.length === 1 ? 4 : 3, fill: s.color, class: 'dot' }, gl);
+    }
+    // hover layer
+    const hv = el('g', { class: 'hover', style: 'display:none' }, svg);
+    const vline = el('line', { y1: m.t, y2: H - m.b, class: 'cross' }, hv);
+    const dots = main.map((s) => el('circle', { r: 4.5, fill: s.color, class: 'hdot' }, hv));
+    const catcher = el('rect', { x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: 'transparent' }, svg);
+    const valueAt = (s, t) => { let v = null; for (const p of s.points) { if (p[0] > t) break; v = p[1]; } return v; };
+    const move = (ev) => {
+      const r = svg.getBoundingClientRect(); const px = ev.clientX - r.left, py = ev.clientY - r.top;
+      const t = t0 + ((px - m.l) / (W - m.l - m.r)) * (t1 - t0);
+      // snap to nearest timestamp among main series
+      let best = null;
+      for (const s of main) for (const p of s.points) if (best == null || Math.abs(p[0] - t) < Math.abs(best - t)) best = p[0];
+      if (best == null) return;
+      const bx = x(best); vline.setAttribute('x1', bx); vline.setAttribute('x2', bx);
+      const rows = [];
+      main.forEach((s, i) => { const v = valueAt(s, best); if (v == null || (s.points[0][0] > best)) { dots[i].style.display = 'none'; return; } dots[i].style.display = ''; dots[i].setAttribute('cx', bx); dots[i].setAttribute('cy', y(v)); rows.push(`<div><i style="background:${s.color}"></i>${s.label}<b>${o.yFmt ? o.yFmt(v) : v}</b></div>`); });
+      // nearest individual offer line
+      let near = null, nd = 14;
+      for (const s of o.series.filter((q) => q.background && q.hoverable)) { const v = valueAt(s, best); if (v == null || s.points[0][0] > best) continue; const dd = Math.abs(y(v) - py); if (dd < nd) { nd = dd; near = [s, v]; } }
+      svg.querySelectorAll('.ln.bg').forEach((p) => p.classList.toggle('hl', near && p.dataset.key === near[0].key));
+      if (near) rows.push(`<div class="off"><i style="background:#fff"></i>${near[0].label}<b>${o.yFmt(near[1])}</b></div>`);
+      tip.innerHTML = `<div class="tt">${timeFmt.format(best)}${o.extraTip ? ' · ' + o.extraTip(best) : ''}</div>${rows.join('')}`;
+      tip.style.display = 'block';
+      const tw = tip.offsetWidth; tip.style.left = Math.min(Math.max(bx + 14, 0), W - tw - 4) + 'px'; tip.style.top = Math.max(0, Math.min(py - 20, H - tip.offsetHeight)) + 'px';
+      if (bx + 14 + tw > W) tip.style.left = Math.max(0, bx - tw - 14) + 'px';
+      hv.style.display = '';
+    };
+    const leave = () => { hv.style.display = 'none'; tip.style.display = 'none'; svg.querySelectorAll('.ln.bg.hl').forEach((p) => p.classList.remove('hl')); };
+    if (!o.compact) { catcher.addEventListener('pointermove', move); catcher.addEventListener('pointerleave', leave); }
+  };
+  const ro = new ResizeObserver(() => draw()); ro.observe(root);
+  draw();
+  return { update(n) { o = n; draw(); }, destroy() { ro.disconnect(); } };
+}

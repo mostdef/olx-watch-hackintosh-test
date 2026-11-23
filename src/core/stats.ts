@@ -85,8 +85,16 @@ export function itemSeries(db: DB, itemId: number, since: number | null) {
   const lines = tracks.map((o) => ({
     id: o.id,
     title: o.title,
-    points: o.points.filter((p) => p.price != null && (o.removedAt == null || p.t < o.removedAt)).map((p) => [p.t, p.price]),
+    points: clipToRange(o.points.filter((p) => p.price != null && (o.removedAt == null || p.t < o.removedAt)).map((p) => [p.t, p.price as number]), since),
     removedAt: o.removedAt,
-  }));
+  })).filter((l) => l.points.length && (since == null || l.removedAt == null || l.removedAt >= since));
   return { series, lines };
+}
+
+/** Keep points inside the window plus one carry-in point (clamped to the window start) so step lines enter at the left edge. */
+export function clipToRange(pts: number[][], since: number | null): number[][] {
+  if (since == null) return pts;
+  const inside = pts.filter((p) => p[0] >= since);
+  const before = pts.filter((p) => p[0] < since).at(-1);
+  return before ? [[since, before[1]], ...inside] : inside;
 }

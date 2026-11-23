@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>olx·watch</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0e14'/%3E%3Cpath d='M5 21l7-8 5 5 10-12' fill='none' stroke='%235ee0ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="bg-glow" aria-hidden="true"></div>
+<header class="top">
+  <a class="brand" href="#/"><svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M5 21l7-8 5 5 10-12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>olx<em>·</em>watch</span></a>
+  <nav>
+    <a href="#/" data-nav="dash">Dashboard</a>
+    <a href="#/inbox" data-nav="inbox">Inbox <span class="pill" id="nav-pending" hidden></span></a>
+  </nav>
+  <div class="grow"></div>
+  <div id="status" class="status"></div>
+</header>
+<div id="banner"></div>
+<main id="app"></main>
+<div id="toasts" aria-live="polite"></div>
+<dialog id="dlg"></dialog>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

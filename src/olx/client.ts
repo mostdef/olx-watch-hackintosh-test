@@ -35,10 +35,14 @@ export class OlxClient {
   }
 
   /** Serialised, rate-limited (min delay + jitter) request. */
-  private async throttle() {
-    const wait = this.last + this.minDelay + Math.random() * this.minDelay * 0.4 - Date.now();
+  private lastImg = 0;
+  private async throttle(img = false) {
+    // pages: full delay (+jitter). images come from the CDN host: lighter, but still paced.
+    const d = img ? Number(process.env.OLX_WATCH_IMG_DELAY_MS ?? 350) : this.minDelay;
+    const prev = img ? this.lastImg : this.last;
+    const wait = prev + d + Math.random() * d * 0.4 - Date.now();
     if (wait > 0) await sleep(wait);
-    this.last = Date.now();
+    if (img) this.lastImg = Date.now(); else this.last = Date.now();
   }
 
   private cachePath(url: string) {
@@ -68,7 +72,7 @@ export class OlxClient {
   }
 
   async getBinary(url: string): Promise<{ data: Buffer; type: string }> {
-    await this.throttle();
+    await this.throttle(this.minDelay > 0);
     this.requests++;
     const res = await this.f(url, { headers: { 'user-agent': USER_AGENT, accept: 'image/*' }, signal: AbortSignal.timeout(30_000) });
     if (res.status === 403 || res.status === 429) throw new BlockedError(res.status, `image CDN answered ${res.status}`);

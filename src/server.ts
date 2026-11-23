@@ -1,0 +1,16 @@
+import { serve } from '@hono/node-server';
+import { openDb } from './db.ts';
+import { seedItems } from './seed.ts';
+import { OlxClient } from './olx/client.ts';
+import { createApp } from './api.ts';
+import { startScheduler } from './scheduler.ts';
+
+const db = openDb();
+if ((db.prepare('SELECT COUNT(*) c FROM items').get() as any).c === 0) console.log(`Seeded ${seedItems(db)} tracked items`);
+const client = new OlxClient();
+const app = createApp(db, client);
+const port = Number(process.env.PORT ?? 4747);
+serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
+  console.log(`olx-watch running at http://localhost:${port}`);
+  startScheduler(db, client);
+});

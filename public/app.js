@@ -214,7 +214,9 @@ async function viewInbox() {
   app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
   const o = await api('/overview?range=7d');
   setPending(o.stats.pending); refreshShell(o);
-  const lists = await Promise.all(o.items.filter((i) => i.counts.pending).map(async (it) => [it, await api(`/items/${it.id}/offers?view=pending`), { shown: 12 }]));
+  const lists = await Promise.all(o.items.filter((i) => i.counts.pending).map(async (it) => [it, await api(`/items/${it.id}/offers?view=pending`), { shown: 0 }]));
+  const first = Math.max(4, Math.min(12, Math.floor(60 / Math.max(1, lists.length)))); // cap the initial DOM/images across all sections
+  lists.forEach((l) => { l[2].shown = first; });
   const draw = () => {
     app.innerHTML = `<div class="stack fade"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[1].length, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div>
     ${lists.length ? lists.map(([it, offers, st]) => `<section data-sec="${it.id}"><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${offers.length}</span></h2></div><div class="offers" data-item="${it.id}">${offers.slice(0, st.shown).map((x, i) => offerCard(x, 'pending', i)).join('')}${moreBtn(offers.length - st.shown)}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;

@@ -59,6 +59,13 @@ The server binds 127.0.0.1 only. To reach it from your phone, expose it inside y
 - Validation: name and search words required, duplicate names refused, min ≤ max price; a search with zero results warns but can be saved.
 - **Changing the scope never deletes history.** Stored offers that fail the new terms/price/condition are flagged *out of scope* immediately; offers a changed query/category/city no longer returns are flagged by the next complete scan (instead of being marked "gone"). Flagged offers keep their data and price history, show in an **Out of scope** tab, and are excluded from graphs, stats, digests and the inbox until you re-approve them (or the search returns them again). Offers that sell between an edit and the next scan may be labelled out-of-scope rather than gone.
 
+## Photos & phone performance
+Lists never load full-size photos: every stored photo gets a ~480 px JPEG thumbnail (`data/thumbs/`, created when the photo is stored, backfilled at startup, or on first request via `/thumbs/<offer>/<n>.jpg`);
+cards use lazy-loaded, explicitly sized `<img>` tags; only the offer page gallery loads originals (current photo + the next one). Photos and thumbnails are served `immutable`.
+Lists are paginated (24 cards per item tab, 12 or fewer per item in the inbox, "Show more"), the inbox caps its initial DOM across items, and cards use `content-visibility:auto`. Wizard previews use OLX's small `;s=480x360` variants.
+Photo downloads are validated (content type + magic bytes), and startup repairs any non-image files and orphan folders (offers are re-queued for download). `npm run photos:repair` does that on demand.
+**Budget check:** `npm run perf:check` loads dashboard / inbox / item tabs / offer page / wizard in headless Chrome with iPhone emulation and fails if a page exceeds 4000 DOM nodes, 80 images, 6 MB transferred or ~120 MB decoded image memory (needs Google Chrome).
+
 ## Opening snapshot
 History starts at each item's **first scan** — that pass is its *opening snapshot* (stored as `items.baseline_at`; marked on the charts and in
 the offer price table). Every offer found then is archived with its price; once you approve offers, the item page shows a box/strip plot of

@@ -34,7 +34,7 @@ for (const [name, hash] of pages) {
     return {nodes:document.getElementsByTagName('*').length, imgs:imgs.length, bgs:bg.length, loaded:imgs.filter(i=>i.complete&&i.naturalWidth).length, resBytes, decoded, cards:document.querySelectorAll('.offer,.pvc').length}})()`);
   const bytes = events.filter((e) => e.method === 'Network.loadingFinished').reduce((a, e) => a + (e.params.encodedDataLength || 0), 0);
   const row = { page: name, nodes: m.nodes, cards: m.cards, imgs: m.imgs + m.bgs, loaded: m.loaded, imgMB: +(m.resBytes / 1e6).toFixed(1), decodedMB: +(m.decoded / 1e6).toFixed(0), totalMB: +(bytes / 1e6).toFixed(1) };
-  const over = row.nodes > BUDGET.nodes || row.imgMB > BUDGET.imgBytesMB || row.decodedMB > BUDGET.decodedMB || row.imgs > BUDGET.imgs;
+  const over = row.nodes > BUDGET.nodes || row.totalMB > BUDGET.imgBytesMB || row.decodedMB > BUDGET.decodedMB || row.imgs > BUDGET.imgs;
   if (over) bad++;
   rows.push({ ...row, over: over ? 'OVER' : '' });
 }

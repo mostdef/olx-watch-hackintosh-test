@@ -83,7 +83,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       if (c.req.header('if-none-match') === etag) { c.res = new Response(null, { status: 304, headers: { etag, 'cache-control': 'no-cache' } }); return; }
       c.res = new Response(raw, { status: 200, headers: h0 });
     }
-    if (raw.length < 1024) { c.res = c.res ?? new Response(raw, { status: res.status, headers: res.headers }); return; }
+    if (raw.length < 1024) { if (c.res === res) c.res = new Response(raw, { status: res.status, headers: res.headers }); return; } // body was consumed: always hand back a fresh response
     const useBr = /\bbr\b/.test(ae); const body = useBr ? await br(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } }) : await gz(raw);
     const h = new Headers(c.res.headers); h.set('content-encoding', useBr ? 'br' : 'gzip'); h.set('vary', 'Accept-Encoding'); h.delete('content-length');
     c.res = new Response(body as unknown as BodyInit, { status: res.status, headers: h });
@@ -316,16 +316,17 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const where = view === 'removed' ? `oi.removed_at IS NOT NULL AND oi.status != 'rejected' AND oi.out_of_scope=0`
       : view === 'scope' ? `oi.out_of_scope=1 AND oi.status != 'rejected'`
       : `oi.status = ?` + (view === 'approved' ? ' AND oi.removed_at IS NULL' : '') + (view === 'rejected' ? '' : ' AND oi.out_of_scope=0');
-    const args: any[] = [id, ...(view === 'removed' || view === 'scope' ? [] : [view])];
+    const args: any[] = [...(id ? [id] : []), ...(view === 'removed' || view === 'scope' ? [] : [view])];
+    const itemCond = id ? 'oi.item_id=? AND' : '';
     const limit = Math.max(1, Math.min(500, Number(q('limit')) || 500)), offset = Math.max(0, Number(q('offset')) || 0);
-    const total = (db.prepare(`SELECT COUNT(*) c FROM offer_items oi WHERE oi.item_id=? AND ${where}`).get(...args) as any).c as number;
+    const total = (db.prepare(`SELECT COUNT(*) c FROM offer_items oi WHERE ${itemCond} ${where}`).get(...args) as any).c as number;
     const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen,
         ${deck ? 'substr(o.description,1,260) AS desc,' : ''}
-        oi.status, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
+        oi.item_id, (SELECT name FROM items WHERE id=oi.item_id) AS item_name, oi.status, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
         (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) AS first_price,
         CASE WHEN o.price IS NOT NULL AND (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) > 0
              THEN (o.price - (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1)) * 1.0 / (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) END AS chg
-      FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND ${where}
+      FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE ${itemCond} ${where}
       ORDER BY ${ORDER[q('sort') ?? 'new'] ?? ORDER.new} LIMIT ${limit} OFFSET ${offset}`;
     const rows = db.prepare(sql).all(...args) as any[];
     const yc = supportsYear((itemRow(id) as any)?.category_path);
@@ -344,9 +345,9 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
   // deck: one request = item context + the page of cards the swipe deck needs
   app.get('/api/items/:id/deck', (c) => {
-    const id = Number(c.req.param('id')); const it = itemRow(id); if (!it) return c.json({ error: 'not found' }, 404);
+    const id = Number(c.req.param('id')); const it = id ? itemRow(id) : { id: 0, name: 'All categories', category_path: null }; if (!it) return c.json({ error: 'not found' }, 404);
     const { list, total } = offerList(id, (k) => c.req.query(k), true);
-    const med = itemSeries(db, id, Date.now() - 30 * 864e5).series.filter((p) => p.median != null).at(-1);
+    const med = id ? itemSeries(db, id, Date.now() - 30 * 864e5).series.filter((p) => p.median != null).at(-1) : null;
     return c.json({ item: { id: it.id, name: it.name, category_path: it.category_path, year_cap: supportsYear(it.category_path) }, median: med?.median ?? null, total, offers: list });
   });
   // light summary for the Inbox landing: one request, no lists
@@ -423,12 +424,13 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   // small thumbnails for list pages (generated on first request if missing); immutable like the originals
   app.get('/thumbs/*', async (c) => {
     const rel = normalize(decodeURIComponent(c.req.path.replace(/^\/thumbs\//, '')));
-    if (rel.startsWith('..') || !/^[\w-]+\/\d+\.jpg$/.test(rel)) return c.text('not found', 404);
+    if (rel.startsWith('..') || !/^[\w-]+\/\d+(\.[ms])?\.jpg$/.test(rel)) return c.text('not found', 404);
+    const size = /\.m\.jpg$/.test(rel) ? 'medium' : /\.s\.jpg$/.test(rel) ? 'small' : 'thumb';
     // the stored original may have any extension; find it via the offer's local list
     const row = db.prepare('SELECT photos_local FROM offers WHERE id=?').get(rel.split('/')[0]) as any;
-    const stem = rel.replace(/\.jpg$/, '');
+    const stem = rel.replace(/(\.[ms])?\.jpg$/, '');
     const orig = row ? (JSON.parse(row.photos_local) as string[]).find((f) => f.replace(/\.[a-z0-9]+$/i, '') === stem) : null;
-    const out = orig ? await ensureThumb(orig) : null;
+    const out = orig ? await ensureThumb(orig, size) : null;
     if (!out) return c.text('not found', 404);
     return new Response(await readFile(out), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } });
   });

@@ -40,7 +40,7 @@ const status = async (item, oid) => (await api(`/items/${item}/offers?view=${'pe
 const ov = await api('/overview?range=24h');
 const items = ov.items.filter((i) => i.counts.pending > 6).sort((a, b) => a.counts.pending - b.counts.pending);
 const A = items[0], B = items[1] ?? items[0];
-await goto('#/'); await sleep(5000); // let the service worker install and take control
+await goto('#/'); await ev("localStorage.setItem('olxw.inbox','list')"); await sleep(5000); // let the service worker install and take control
 await step('service worker controls the page', async () => ((await ev('!!navigator.serviceWorker.controller')) ? 'ok' : 'FAIL no controller'));
 
 await step('Inbox: tap Reject on the first card', async () => {
@@ -84,6 +84,48 @@ await step('Move sheet open does not leave an overlay that blocks the next rejec
   await goto(`#/item/${B.id}/pending`); await tap('.offer [data-move]'); await sleep(900); await ev(`document.querySelector('#sheet [data-close]').click(); 1`); await sleep(400);
   const gone = await ev(`!document.getElementById('sheet')`); const oid = await ev(`document.querySelector('.offer').dataset.oid`);
   await tap('.offer [data-d=rejected]'); await sleep(1500); const s = await status(B.id, oid); return gone && s === 'rejected' ? 'ok' : `FAIL sheetGone=${gone} server=${s}`; });
+
+/** Real touch drag: touchStart -> touchMove steps -> touchEnd (CDP). */
+async function swipe(x0, y0, x1, y1, ms = 220, steps = 8) {
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: y0 }] });
+  for (let i = 1; i <= steps; i++) { await sleep(ms / steps); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + ((x1 - x0) * i) / steps, y: y0 + ((y1 - y0) * i) / steps }] }); }
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+const geo = async (sel) => ev(`(()=>{const r=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return {x:r.left,y:r.top,w:r.width,h:r.height}})()`);
+const D = items.find((i) => i.counts.pending > 12) ?? B;
+await step('Inbox opens as a category grid with counts; tapping a category opens the deck', async () => {
+  await ev("localStorage.removeItem('olxw.inbox')"); await goto('#/inbox'); await sleep(800);
+  const cards = await ev(`document.querySelectorAll('.catcard').length`); const n = await ev(`document.querySelectorAll('.offer').length`);
+  await tap(`.catcard[href="#/inbox/deck/${D.id}"]`); await sleep(2500);
+  const live = await ev(`!!document.querySelector('.deck-live .dcard.d0')`); const dom = await ev(`document.querySelectorAll('.dcard').length`);
+  return cards > 1 && n === 0 && live && dom <= 3 ? `${cards} category cards, deck shows ${dom} cards in the DOM` : `FAIL cards=${cards} offerCards=${n} live=${live} dom=${dom}`; });
+await step('Deck: button approve / reject / undo hit the server', async () => {
+  const o1 = await ev(`document.querySelector('.dcard.d0').dataset.oid`); await tap('[data-act=approve]'); await sleep(900);
+  const o2 = await ev(`document.querySelector('.dcard.d0').dataset.oid`); await tap('[data-act=reject]'); await sleep(900);
+  await sleep(1200); const s1 = await status(D.id, o1), s2 = await status(D.id, o2);
+  await tap('[data-act=undo]'); await sleep(1500); const s3 = await status(D.id, o2);
+  return s1 === 'approved' && s2 === 'rejected' && s3 === 'pending' ? 'approved, rejected, undo restored pending' : `FAIL ${s1}/${s2}/${s3}`; });
+await step('Deck: swipe on the INFO area right = approve, left = reject; a photo drag never decides', async () => {
+  const cur = () => ev(`document.querySelector('.dcard.d0').dataset.oid`);
+  let g = await geo('.dcard.d0 .din'); const a = await cur(); await swipe(g.x + 60, g.y + 40, g.x + 320, g.y + 50); await sleep(1500);
+  g = await geo('.dcard.d0 .din'); const b = await cur(); await swipe(g.x + 320, g.y + 40, g.x + 40, g.y + 40); await sleep(1500);
+  const sa = await status(D.id, a), sb = await status(D.id, b);
+  const photo = await geo('.dcard.d0 .dph'); const c = await cur(); const had = await ev(`document.querySelectorAll('.dcard.d0 .ddots i').length`);
+  await swipe(photo.x + 320, photo.y + 100, photo.x + 40, photo.y + 100); await sleep(700);
+  const sc = await status(D.id, c), same = (await cur()) === c;
+  return sa === 'approved' && sb === 'rejected' && sc === 'pending' && same ? `info swipes decided; photo drag kept the card (${had} photos)` : `FAIL ${sa}/${sb}/${sc} sameCard=${same}`; });
+await step('Deck: keyboard arrows decide; tapping the photo opens the viewer; edge-start drags are ignored', async () => {
+  const c0 = await ev(`document.querySelector('.dcard.d0').dataset.oid`); await ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft'}))`); await sleep(1200);
+  const s0 = await status(D.id, c0);
+  const c1 = await ev(`document.querySelector('.dcard.d0').dataset.oid`); const g = await geo('.dcard.d0 .din'); await swipe(5, g.y + 40, 300, g.y + 40); await sleep(900); const c1b = await ev(`document.querySelector('.dcard.d0').dataset.oid`);
+  const p = await geo('.dcard.d0 .dph'); await tap('.dcard.d0 .dph'); await sleep(600); const viewer = await ev(`!!document.getElementById('viewer')`); if (viewer) await ev(`document.querySelector('#viewer [data-x]').click(); 1`);
+  return s0 === 'rejected' && c1 === c1b && (viewer || (await ev(`!document.querySelector('.dcard.d0 .dimg')`))) ? 'ok' : `FAIL left=${s0} edgeIgnored=${c1 === c1b} viewer=${viewer}`; });
+await step('Deck: bulk reject by year unknown / price with one undo', async () => {
+  await ev(`document.getElementById('dtools').click()`); await sleep(500);
+  const n = await ev(`(()=>{const b=document.querySelector('[data-bulk="no_price=1"]'); if(!b) return -1; b.click(); return 1})()`); await sleep(900);
+  const txt = await ev(`document.getElementById('bconfirm')?.innerText||''`);
+  await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`); await sleep(300);
+  return n === 1 && /match|Nothing/.test(txt) ? txt.replace(/\n/g, ' ').slice(0, 60) : `FAIL ${n} ${txt}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

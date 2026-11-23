@@ -15,7 +15,8 @@ export function createQueue({ post, storage, setTimer = setTimeout, now = () => 
       try { await post(it); items.shift(); save(); sent++; fails = 0; lastError = null; emit(); }
       catch (e) {
         if (e && e.final) { items.shift(); save(); dropped.push({ it, error: String(e.message || e) }); emit(); continue; } // server said no (gone/invalid): never retry
-        fails++; lastError = String((e && e.message) || e); emit();
+        fails++; lastError = String((e && e.message) || e); it.tries = (it.tries || 0) + 1; if (it.tries >= 12 && !(e instanceof TypeError)) { items.shift(); save(); dropped.push({ it, error: lastError }); fails = 0; emit(); continue; }   // a server-side poison entry must not block everything behind it
+        emit();
         timer = setTimer(() => { timer = null; busy = false; pump(); }, backoff[Math.min(fails - 1, backoff.length - 1)]); return;
       }
     }
@@ -25,7 +26,7 @@ export function createQueue({ post, storage, setTimer = setTimeout, now = () => 
     /** Enqueue one decision; the same offer decided again replaces an older not-yet-sent entry (last decision wins, order of others kept). */
     enqueue(d) {
       const e = { ...d, ts: now(), id: `${now()}-${Math.random().toString(36).slice(2, 7)}` };
-      const j = items.findIndex((x, i) => i > 0 || !busy ? x.itemId === e.itemId && x.oid === e.oid : false);
+      const j = e.kind === 'bulk' || e.oid == null ? -1 : items.findIndex((x, i) => (i > 0 || !busy) && x.kind !== 'bulk' && x.itemId === e.itemId && x.oid === e.oid);
       if (j >= 0 && !(busy && j === 0)) items[j] = e; else items.push(e);
       save(); emit(); pump(); return e;
     },

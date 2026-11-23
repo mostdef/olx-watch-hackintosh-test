@@ -17,7 +17,7 @@
     "mail:preview": "node --disable-warning=ExperimentalWarning --import tsx src/cli.ts mail-preview",
     "test": "node --disable-warning=ExperimentalWarning --import tsx --import ./test/setup.ts --test \"test/*.test.ts\"",
     "photos:repair": "node --disable-warning=ExperimentalWarning --import tsx src/cli.ts photos-repair",
-    "perf:check": "node scripts/measure.mjs http://localhost:4747 --check",
+    "perf:check": "node scripts/perf-profile.mjs --check --net lte100",
     "loadtest": "node scripts/loadtest.mjs",
     "icons": "node scripts/make-icons.mjs",
     "push:keys": "node scripts/gen-vapid.mjs",

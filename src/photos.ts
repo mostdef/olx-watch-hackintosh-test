@@ -10,6 +10,10 @@ sharp.cache({ memory: 48, files: 0, items: 100 }); // bound libvips' cache (RSS)
 
 export const THUMB_DIR = process.env.OLX_WATCH_THUMBS ?? `${DATA_DIR}/thumbs`;
 export const THUMB_WIDTH = 480;
+export const MEDIUM_WIDTH = 900;
+export const SMALL_WIDTH = 160;
+export type ThumbSize = 'thumb' | 'medium' | 'small';
+const MEDIUM_CAP_BYTES = Number(process.env.OLX_WATCH_MEDIUM_CAP_MB ?? 300) * 1e6;
 
 /** Magic-byte check: only real JPEG / PNG / WebP / GIF files are accepted as photos. */
 export function isImageBuffer(b: Buffer): boolean {
@@ -24,7 +28,7 @@ export function isImageFile(path: string): boolean {
 }
 
 /** `<offer>/<n>.<ext>` (relative to PHOTO_DIR) -> thumbnail path `<offer>/<n>.jpg` under THUMB_DIR */
-export const thumbFile = (rel: string) => `${THUMB_DIR}/${rel.replace(/\.[a-z0-9]+$/i, '')}.jpg`;
+export const thumbFile = (rel: string, size: ThumbSize | boolean = 'thumb') => { const sz = size === true ? 'medium' : size === false ? 'thumb' : size; const stem = rel.replace(/\.[a-z0-9]+$/i, ''); return sz === 'medium' ? `${THUMB_DIR}/m/${stem}.jpg` : sz === 'small' ? `${THUMB_DIR}/s/${stem}.jpg` : `${THUMB_DIR}/${stem}.jpg`; };
 
 const inflight = new Map<string, Promise<string | null>>();
 // at most 2 thumbnails being generated at once, however many requests ask for them
@@ -36,8 +40,9 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
 }
 export const thumbQueueDepth = () => waiters.length + active;
 /** Create (or reuse) the ~480px JPEG thumbnail of a stored photo. Returns its path or null if the source is unusable. */
-export function ensureThumb(rel: string): Promise<string | null> {
-  const out = thumbFile(rel);
+export function ensureThumb(rel: string, size: ThumbSize | boolean = 'thumb'): Promise<string | null> {
+  const sz: ThumbSize = size === true ? 'medium' : size === false ? 'thumb' : size; const medium = sz === 'medium';
+  const out = thumbFile(rel, sz);
   if (existsSync(out)) return Promise.resolve(out);
   let p = inflight.get(out);
   if (!p) {
@@ -45,9 +50,11 @@ export function ensureThumb(rel: string): Promise<string | null> {
       const src = `${PHOTO_DIR}/${rel}`;
       if (!existsSync(src) || !isImageFile(src)) return null;
       try {
-        const buf = await sharp(await readFile(src)).rotate().resize({ width: THUMB_WIDTH, withoutEnlargement: true }).jpeg({ quality: 70, mozjpeg: true, progressive: true }).toBuffer();
+        const buf = await sharp(await readFile(src)).rotate()
+        .resize({ width: sz === 'medium' ? MEDIUM_WIDTH : sz === 'small' ? SMALL_WIDTH : THUMB_WIDTH, withoutEnlargement: true }).jpeg({ quality: medium ? 74 : sz === 'small' ? 62 : 70, mozjpeg: true, progressive: true }).toBuffer();
         mkdirSync(dirname(out), { recursive: true });
         writeFileSync(out, buf);
+        if (medium && ++mediumWrites % 40 === 0) setImmediate(pruneMedium);
         return out;
       } catch { return null; }
     }).finally(() => inflight.delete(out));
@@ -96,6 +103,17 @@ export async function repairPhotos(db: DB, opts: { removeOrphans?: boolean; full
   }
   kvSet(db, 'photos_repair_at', String(started));
   return { checked, offersReset, orphansRemoved };
+}
+
+let mediumWrites = 0;
+/** Bounded cache for the on-demand 900 px size: drop least-recently-written files once the folder exceeds the cap. */
+export function pruneMedium(cap = MEDIUM_CAP_BYTES) {
+  const root = `${THUMB_DIR}/m`; if (!existsSync(root)) return 0;
+  const files: { p: string; m: number; s: number }[] = []; let total = 0;
+  for (const d of readdirSync(root)) { const dp = `${root}/${d}`; try { for (const f of readdirSync(dp)) { const st = statSync(`${dp}/${f}`); files.push({ p: `${dp}/${f}`, m: st.mtimeMs, s: st.size }); total += st.size; } } catch { /* ignore */ } }
+  files.sort((a, b) => a.m - b.m); let removed = 0;
+  for (const f of files) { if (total <= cap) break; try { rmSync(f.p); total -= f.s; removed++; } catch { /* ignore */ } }
+  return removed;
 }
 
 let thumbJob: Promise<number> | null = null;

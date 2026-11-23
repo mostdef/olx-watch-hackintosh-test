@@ -8,6 +8,7 @@ cd "$DEV"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 echo "▸ typecheck + tests on $BRANCH @ $(git rev-parse --short HEAD)"; npm run -s typecheck; npm test --silent >/dev/null || { echo "✗ tests failed — nothing released"; exit 1; }
 echo "▸ e2e (real taps, iPhone UA, service worker) on a copy of the DB"; node scripts/e2e-reject.mjs >/tmp/olxw-e2e.log 2>&1 || { tail -15 /tmp/olxw-e2e.log; echo "✗ e2e failed — nothing released"; exit 1; }
+echo "▸ perf budgets (iPhone-class: CPU 4x, 100 ms RTT, 5 Mbit) on a copy of the DB"; node scripts/perf-profile.mjs --check --net lte100 >/tmp/olxw-perf.log 2>&1 || { tail -25 /tmp/olxw-perf.log; echo "✗ perf budget exceeded — nothing released"; exit 1; }
 PREV="$(git -C "$REL" rev-parse HEAD)"
 echo "▸ fast-forward release $(git -C "$REL" rev-parse --short HEAD) → $(git rev-parse --short HEAD)"
 git -C "$REL" merge --ff-only "$BRANCH" >/dev/null

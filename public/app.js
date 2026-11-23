@@ -1,5 +1,7 @@
 import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
+import { mergeWithQueue } from './gesture.js';
+const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
 const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
 
 window.__olxw = 1; // tells the inline loader that the app script is running
@@ -50,10 +52,15 @@ const bumpCounts = (c, fromTab, to) => {
   if (to === 'approved') c.active_approved++; else if (to === 'pending') c.pending++; else if (to === 'rejected') c.rejected++;
 };
 
-async function api(path, opts) {
-  let r;
-  try { r = await fetch('/api' + path, opts && opts.body ? { method: 'POST', headers: { 'content-type': 'application/json' }, ...opts, body: JSON.stringify(opts.body) } : opts); }
-  catch (e) { throw Object.assign(new Error('Can’t reach your Mac'), { offline: true }); }
+const perfLog = []; // last API calls + route loads, shown in Settings so a slow phone can be diagnosed
+const perfNote = (e) => { perfLog.push({ t: Date.now(), ...e }); if (perfLog.length > 60) perfLog.shift(); };
+async function api(path, opts = {}) {
+  let r; const t0 = performance.now(); const { fresh, ...rest } = opts;
+  const init = rest.body ? { method: 'POST', headers: { 'content-type': 'application/json' }, ...rest, body: JSON.stringify(rest.body) } : { ...rest };
+  if (fresh) init.cache = 'no-cache'; // bypass the service worker's stale-while-revalidate and the HTTP cache
+  try { r = await fetch('/api' + path, init); }
+  catch (e) { perfNote({ k: 'api', path, ms: Math.round(performance.now() - t0), err: 'offline' }); throw Object.assign(new Error('Can’t reach your Mac'), { offline: true }); }
+  perfNote({ k: 'api', path: path.split('?')[0], ms: Math.round(performance.now() - t0), status: r.status, sw: !!navigator.serviceWorker?.controller });
   const j = await r.json().catch(() => ({}));
   if (!r.ok && r.status !== 202) throw Object.assign(new Error(j.error || j.reason || r.statusText), { status: r.status, body: j });
   return j;
@@ -71,12 +78,14 @@ function openSheet(title, bodyHtml) {
   s.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeSheet(); });
   return s;
 }
-function closeSheet() { document.getElementById('sheet')?.remove(); }
+function closeSheet() { const el = document.getElementById('sheet'); if (!el) return; const f = el._onClose; el.remove(); f?.(); }
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
 /** "Move to…" sheet: likely siblings first. Pending offers move in one tap; others choose keep-status or pending. */
-async function openMoveSheet({ itemId, itemName, offer, onDone }) {
+async function openMoveSheet({ itemId, itemName, offer, onDone, onCancel }) {
+  let didMove = false;
   const sh = openSheet(`Move “${esc(clip(offer.title, 44))}”<small>from <b>${esc(itemName)}</b></small>`, '<div class="skeleton" style="height:140px"></div>');
+  sh._onClose = () => { if (!didMove) onCancel?.(); };
   let targets; try { targets = await api(`/items/${itemId}/move-targets`); } catch (e) { closeSheet(); return toast(e.message, true); }
   const pend = offer.status === 'pending';
   const row = (t) => `<div class="mrow"><div class="mn">${esc(t.name)}</div><div class="mb">${pend ? `<button class="btn primary" data-to="${t.id}" data-mode="keep">Move</button>` : `<button class="btn primary" data-to="${t.id}" data-mode="keep">Move, keep ${esc(offer.status)}</button><button class="btn" data-to="${t.id}" data-mode="pending">Move to pending</button>`}</div></div>`;
@@ -86,7 +95,7 @@ async function openMoveSheet({ itemId, itemName, offer, onDone }) {
     const b = e.target.closest('[data-to]'); if (!b) return; sh.querySelectorAll('button').forEach((x) => (x.disabled = true));
     try {
       const r = await api(`/items/${itemId}/offers/${offer.id}/move`, { method: 'POST', body: { to_item: +b.dataset.to, mode: b.dataset.mode } });
-      closeSheet();
+      didMove = true; closeSheet();
       toast(`Moved to ${r.to_name}${r.status === 'pending' ? ' (pending)' : ' (' + r.status + ')'}`, false, { label: 'Undo', fn: async () => { await api(`/moves/${r.move_id}/undo`, { method: 'POST', body: {} }); toast('Move undone'); onDone?.({ undone: true }); refreshBadge(); } });
       onDone?.(r); refreshBadge();
     } catch (er) { toast(er.message, true); sh.querySelectorAll('button').forEach((x) => (x.disabled = false)); }
@@ -107,7 +116,9 @@ function syncHeaderHeight() { const h = document.querySelector('header.top'); if
 let scrollOff = null;
 
 let charts = [], poll = null;
-const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; scrollOff?.(); scrollOff = null; closeSheet(); };
+const leaveFns = []; const onLeave = (fn) => leaveFns.push(fn);
+let refresher = null; const setRefresher = (fn) => { refresher = fn; };     // the current view's refetch-in-place (null = pull-to-refresh disabled, e.g. inside the deck)
+const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; scrollOff?.(); scrollOff = null; closeSheet(); refresher = null; while (leaveFns.length) { try { leaveFns.pop()(); } catch { /* ignore */ } } };
 
 /* ---------- shell: status + banner ---------- */
 async function refreshShell(overview) {
@@ -203,8 +214,8 @@ async function viewItem(id, tab) {
   tab = tab || store.get('tab', 'pending');
   app.innerHTML = '<div class="skeleton" style="height:420px"></div>';
   let showLines = store.get('lines', '1') === '1', showAvg = true, showMin = true, shown = PAGE;
-  const load = async () => {
-    const [d, offers] = await Promise.all([api(`/items/${id}?range=${range}`), api(`/items/${id}/offers?view=${tab}`)]);
+  const load = async (fresh = false) => {
+    const [d, offers] = await Promise.all([api(`/items/${id}?range=${range}`, { fresh: !!fresh }), api(`/items/${id}/offers?view=${tab}&limit=200`, { fresh: !!fresh })]);
     const running = await refreshShell();
     render(d, offers);
     if (running || d.running) poll = setTimeout(() => location.hash.startsWith('#/item/') && load().catch(() => {}), 3000);
@@ -298,42 +309,66 @@ const listHtml = (offers, tab, shown) => (offers.length ? offers.slice(0, shown)
 const moreBtn = (left) => (left > 0 ? `<div style="grid-column:1/-1;text-align:center"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more <span class="muted">(${left} left)</span></button></div>` : '');
 
 /* ---------- inbox (all pending) ---------- */
-async function viewInbox() {
+async function viewInbox() { return store.get('inbox', 'grid') === 'list' ? viewInboxList() : viewInboxGrid(); }
+
+/** Inbox landing: one tiny request, a grid of categories with their pending counts and a stack preview. */
+async function viewInboxGrid() {
   app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
-  const o = await api('/overview?range=7d');
-  setPending(o.stats.pending); refreshShell(o);
-  const lists = await Promise.all(o.items.filter((i) => i.counts.pending).map(async (it) => [it, await api(`/items/${it.id}/offers?view=pending`), { shown: 0 }]));
+  let sum = await api('/inbox'); setPending(sum.total); refreshShell();
+  const stackImg = (t) => { const src = t.photo ? `/thumbs/${stemOf(t.photo)}.s.jpg` : (t.remote || '').replace(/;s=\d+x\d+/, ';s=240x180'); return src ? `<img src="${esc(src)}" width="120" height="90" loading="lazy" decoding="async" alt="">` : '<span class="noph"></span>'; };
+  const card = (href, name, n, stack) => `<a class="catcard" href="${href}"><div class="stk">${(stack.length ? stack : [{}]).slice(0, 3).reverse().map((t, i, arr) => `<div class="sl s${arr.length - 1 - i}">${stackImg(t)}</div>`).join('')}</div><div class="cn">${esc(name)}</div><div class="cc">${n}</div></a>`;
+  const draw = () => {
+    app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${sum.total} waiting · pick a category to review</div></div><button class="btn sm" id="lv">List view</button></div>
+      ${sum.total ? `<div class="catgrid">${card('#/inbox/deck/all', 'All categories', sum.total, sum.categories.flatMap((c) => c.stack.slice(0, 1)))}${sum.categories.map((c) => card(`#/inbox/deck/${c.id}`, c.name, c.pending, c.stack)).join('')}</div>` : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
+    $('#lv').onclick = () => { store.set('inbox', 'list'); viewRoute(); };
+  };
+  draw();
+  setRefresher(async () => { sum = await api('/inbox', { fresh: true }); setPending(sum.total); draw(); });
+}
+
+/** Classic list view (bulk / desktop): sections per item, paginated. */
+async function viewInboxList() {
+  app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
+  const sum = await api('/inbox'); setPending(sum.total); refreshShell();
+  const lists = await Promise.all(sum.categories.map(async (c) => [{ id: c.id, name: c.name, pending: c.pending }, await api(`/items/${c.id}/offers?view=pending&limit=24`), { shown: 0 }]));
   const first = Math.max(4, Math.min(12, Math.floor(60 / Math.max(1, lists.length)))); // cap the initial DOM/images across all sections
   lists.forEach((l) => { l[2].shown = first; });
   const draw = () => {
     scrollOff?.(); scrollOff = null;
-    app.innerHTML = `<div class="stack fade"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[1].length, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div>
-    ${lists.length ? ctxHtml(lists[0][0].name, 'Pending', lists[0][1].length) : ''}
-    ${lists.length ? lists.map(([it, offers, st]) => `<section data-sec="${it.id}"><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${offers.length}</span></h2></div><div class="offers" data-item="${it.id}">${offers.slice(0, st.shown).map((x, i) => offerCard(x, 'pending', i)).join('')}${moreBtn(offers.length - st.shown)}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
+    app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[0].pending, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div><button class="btn sm" id="gv">Category view</button></div>
+    ${lists.length ? ctxHtml(lists[0][0].name, 'Pending', lists[0][0].pending) : ''}
+    ${lists.length ? lists.map(([it, offers, st]) => `<section data-sec="${it.id}"><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${it.pending}</span></h2></div><div class="offers" data-item="${it.id}">${offers.slice(0, st.shown).map((x, i) => offerCard(x, 'pending', i)).join('')}${moreBtn(Math.max(offers.length, it.pending) - st.shown)}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
     app.querySelectorAll('.offers[data-item]').forEach((g) => g.onclick = async (e) => {
       const entry = lists.find((l) => String(l[0].id) === g.dataset.item);
-      if (e.target.closest('[data-more]')) { entry[2].shown += PAGE; draw(); return; }
+      if (e.target.closest('[data-more]')) {
+        if (entry[2].shown + PAGE > entry[1].length && entry[0].pending > entry[1].length) {   // load the next page from the server
+          try { const more = await api(`/items/${entry[0].id}/offers?view=pending&limit=24&offset=${entry[1].length}`); const have = new Set(entry[1].map((x) => x.id)); for (const m of more) if (!have.has(m.id)) entry[1].push(m); } catch (er) { toast(er.message, true); }
+        }
+        entry[2].shown += PAGE; draw(); return;
+      }
       const mvb = e.target.closest('[data-move]');
       if (mvb) { const o = entry[1].find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: entry[0].id, itemName: entry[0].name, offer: o, onDone: async () => { const y = scrollY; await viewInbox(); scrollTo(0, y); } }); return; }
       const b = e.target.closest('[data-d]'); if (!b) return;
       const card = b.closest('[data-oid]');
       queue.enqueue({ itemId: +g.dataset.item, oid: card.dataset.oid, status: b.dataset.d });   // instant, background sync
-      card.classList.add('leaving'); entry[1] = entry[1].filter((x) => x.id !== card.dataset.oid);
-      setPending(lists.reduce((a, l) => a + l[1].length, 0));
+      card.classList.add('leaving'); entry[1] = entry[1].filter((x) => x.id !== card.dataset.oid); entry[0].pending = Math.max(0, entry[0].pending - 1);
+      setPending(lists.reduce((a, l) => a + l[0].pending, 0));
       toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
       setTimeout(draw, 180);
     });
+    $('#gv').onclick = () => { store.set('inbox', 'grid'); viewRoute(); };
     // sticky context bar follows the section at the top of the screen
     const ctx = $('#ctx'); if (ctx) {
       const active = () => { const th = ctx.getBoundingClientRect().bottom + 2; let cur = 0; const secs = app.querySelectorAll('[data-sec]'); secs.forEach((el, i) => { if (el.getBoundingClientRect().top <= th) cur = i; }); return lists[cur]; };
       let tick = false, last = null;
-      const upd = () => { tick = false; const l = active(); if (l && l !== last) { last = l; setCtx(l[0].name, 'Pending', l[1].length); } };
+      const upd = () => { tick = false; const l = active(); if (l && l !== last) { last = l; setCtx(l[0].name, 'Pending', l[0].pending); } };
       const on = () => { if (!tick) { tick = true; requestAnimationFrame(upd); } };
       addEventListener('scroll', on, { passive: true }); scrollOff = () => removeEventListener('scroll', on); upd();
       $('#ctx-b').onclick = () => openJump({ currentId: (active() || lists[0])[0].id, onItem: (i) => { const el = app.querySelector(`[data-sec="${i}"]`); if (el) scrollTo({ top: scrollY + el.getBoundingClientRect().top - ctx.getBoundingClientRect().bottom - 6, behavior: 'smooth' }); else location.hash = `#/item/${i}/pending`; } });
     }
   };
   draw();
+  setRefresher(async () => { const s2 = await api('/inbox', { fresh: true }); const fresh = await Promise.all(s2.categories.map(async (c) => [c, await api(`/items/${c.id}/offers?view=pending&limit=24`, { fresh: true })])); const q = queue.list(); lists.length = 0; for (const [c, o] of fresh) lists.push([{ id: c.id, name: c.name, pending: c.pending }, mergeWithQueue(o, 'pending', c.id, q), { shown: first }]); setPending(s2.total); draw(); });
 }
 
 /* ---------- offer page ---------- */
@@ -421,7 +456,21 @@ async function viewSettings() {
       <p class="muted" style="margin:.5em 0 0">The badge shows the number of offers waiting for review (currently <b class="mono">${badge.count}</b>) — the same number as the Inbox. It updates when you open the app, after each approve/reject and, with notifications on, when new offers arrive while the app is closed.</p></div>
     <div class="panel"><h2>Install on iPhone</h2><ol><li>Open this address in <b>Safari</b> (over Tailscale).</li><li>Tap <b>Share</b> <span class="mono">⎙</span> → <b>Add to Home Screen</b> → Add.</li><li>Open olx·watch from the new Home Screen icon (not from Safari).</li><li>Come back to Settings → <b>Enable notifications</b> and allow.</li></ol>
       <div class="state ${isStandalone() ? 'ok' : 'warn'}"><i></i>${isStandalone() ? 'Running as installed app' : 'Running in the browser'}</div></div>
+    <div class="panel"><h2>Speed on this device</h2><div id="speed" class="muted" style="font-size:12.5px">measuring…</div><button class="btn sm" id="speed-copy" style="margin-top:10px">Copy report</button></div>
     <div class="panel"><h2>Email</h2><div class="state ${status.mail.configured ? 'ok' : 'warn'}"><i></i>${status.mail.configured ? 'Configured' : 'Not configured (set RESEND_* in .env)'}</div></div></div>`;
+  (async () => {
+    const nav = performance.getEntriesByType('navigation')[0], paint = Object.fromEntries(performance.getEntriesByType('paint').map((p) => [p.name, Math.round(p.startTime)]));
+    const keys = await (window.caches ? caches.keys() : Promise.resolve([])); let swEntries = 0; for (const k of keys) { try { swEntries += (await (await caches.open(k)).keys()).length; } catch {} }
+    const api2 = perfLog.filter((x) => x.k === 'api'), routes = perfLog.filter((x) => x.k === 'route');
+    const med = (a) => { const v = a.map((x) => x.ms).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : 0; };
+    const lines = [`app load: DOM ready ${nav ? Math.round(nav.domContentLoadedEventEnd) : '?'} ms · first paint ${paint['first-paint'] ?? '?'} ms · first content ${paint['first-contentful-paint'] ?? '?'} ms`,
+      `service worker: ${navigator.serviceWorker?.controller ? 'controlling' : 'not controlling'} · cache entries ${swEntries} (${keys.length} caches)`,
+      `API calls: ${api2.length} · median ${med(api2)} ms · slowest ${Math.max(0, ...api2.map((x) => x.ms))} ms · offline errors ${api2.filter((x) => x.err).length}`,
+      `screens: ${routes.slice(-6).map((r) => `${r.path.split('/').slice(0, 2).join('/')} ${r.ms} ms`).join(' · ') || '—'}`, `decision queue: ${queue.state().pending} waiting, ${queue.state().sent} synced this session`, '',
+      ...api2.slice(-10).map((x) => `${x.path}  ${x.ms} ms${x.err ? ' (offline)' : ''}${x.status && x.status !== 200 ? ' HTTP ' + x.status : ''}`)];
+    const el = $('#speed'); if (el) el.innerHTML = lines.map((l) => esc(l)).join('<br>');
+    $('#speed-copy')?.addEventListener('click', () => { const t = `olx·watch speed report ${new Date().toISOString()}\n${navigator.userAgent}\n` + lines.join('\n'); (navigator.clipboard?.writeText(t) ?? Promise.reject()).then(() => toast('Copied'), () => toast('Copy not available — select the text instead', true)); });
+  })();
   $('#p-on')?.addEventListener('click', async (e) => { e.target.disabled = true; try { await enablePush(ps.st); toast('Notifications enabled'); } catch (er) { toast(er.message, true); } viewSettings(); });
   $('#p-test')?.addEventListener('click', async (e) => { e.target.disabled = true; try { const r = await api('/push/test', { method: 'POST', body: {} }); toast(`Test sent to ${r.sent} device(s)`); } catch (er) { toast(er.message, true); } e.target.disabled = false; });
   $('#p-off')?.addEventListener('click', async () => { try { const sub = ps.sub; await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); toast('Notifications disabled on this device'); } catch (er) { toast(er.message, true); } viewSettings(); });
@@ -453,7 +502,7 @@ syncHeaderHeight(); addEventListener('resize', syncHeaderHeight);
 
 /* ---------- router ---------- */
 async function viewRoute() {
-  cleanup();
+  cleanup(); const tRoute = performance.now();
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b, c] = h.split('/');
   document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === 'settings' ? 'settings' : a === '' || a === 'item' ? 'dash' : '')));
@@ -462,6 +511,7 @@ async function viewRoute() {
     else if (a === 'item' && b && c === 'edit') await viewWizard({ app, api, esc, money, toast, $ }, +b);
     else if (a === 'item' && b) await viewItem(+b, c);
     else if (a === 'offer' && b) await viewOffer(b);
+    else if (a === 'inbox' && b === 'deck') await viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump }, c || 'all');
     else if (a === 'inbox') await viewInbox();
     else if (a === 'settings') await viewSettings();
     else await viewDashboard();
@@ -471,6 +521,7 @@ async function viewRoute() {
       : `<div class="empty-state">Something went wrong: ${esc(e.message)}</div>`;
     $('#retry')?.addEventListener('click', viewRoute);
   }
+  perfNote({ k: 'route', path: location.hash.slice(1) || '/', ms: Math.round(performance.now() - tRoute) });
   if (!location.hash.includes('/pending') || true) window.scrollTo({ top: 0 });
 }
 addEventListener('hashchange', viewRoute);

@@ -55,7 +55,8 @@ self.addEventListener('fetch', (e) => {
   }
   if (url.pathname.startsWith('/api/')) {
     if (!API_FALLBACK.test(url.pathname + url.search)) return;
-    e.respondWith((API_SWR.test(url.pathname + url.search) ? swr(req) : networkWithFallback(req)).catch(() => fetch(req)));
+    const fresh = req.cache === 'no-cache' || req.cache === 'reload'; // pull-to-refresh / explicit refresh must see current data
+    e.respondWith((API_SWR.test(url.pathname + url.search) && !fresh ? swr(req) : networkWithFallback(req)).catch(() => fetch(req)));
     return;
   }
   if (url.pathname.startsWith('/thumbs/')) {                      // immutable: cache-first, bounded

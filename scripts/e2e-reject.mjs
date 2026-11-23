@@ -55,7 +55,7 @@ await step('Inbox: tap Reject on the first card', async () => {
 await step('Inbox: rapid taps on consecutive cards (race with the leaving animation / redraw)', async () => {
   const oids = await ev(`(()=>{const c=document.querySelectorAll('.offer'); return c[0].dataset.oid+','+c[1].dataset.oid})()`);
   const item = await ev(`document.querySelector('.offers[data-item]').dataset.item`); const [o1, o2] = oids.split(','); const same = (await api(`/items/${item}/offers?view=pending`)).some((o) => o.id === o2);
-  await tap('.offer [data-d=rejected]', 0); await sleep(60); await tap('.offer [data-d=rejected]', 1); await sleep(1500);
+  await tap(`.offer[data-oid="${o1}"] [data-d=rejected]`); await sleep(60); await tap(`.offer[data-oid="${o2}"] [data-d=rejected]`); await sleep(1500);   // by id: the list reflows while the first card leaves
   const s1 = await status(item, o1), s2 = await status(item, o2);
   return s1 === 'rejected' && s2 === 'rejected' ? 'both rejected' : `FAIL ${o1}=${s1} ${o2}=${s2}`; });
 await step(`Item #${B.id} Pending tab: tap Reject`, async () => {

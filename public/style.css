@@ -142,3 +142,10 @@ ul.dr { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12.5px; } ul.d
 @media (max-width: 640px) { .wizbar .btn { flex: 1; justify-content: center; } .wizbar .grow { display: none; } .steps button { font-size: 12px; padding: 8px 2px; gap: 5px; } .pv { grid-template-columns: repeat(2, 1fr); } }
 .f small { display: block; margin-top: 3px; color: var(--dim); font-size: 12px; }
 @media (max-width: 640px) { .wiz .form { grid-template-columns: 1fr 1fr; gap: 12px; } }
+/* ---- performance: thumbnails as real <img>, lazy; skip rendering off-screen cards ---- */
+.offer .ph { overflow: hidden; } .offer .ph img, .pvc .im img { width: 100%; height: 100%; object-fit: cover; display: block; position: absolute; inset: 0; background: #0a0f18; }
+.pvc .im { position: relative; display: block; overflow: hidden; }
+.offer { content-visibility: auto; contain-intrinsic-size: auto 440px; }
+.gallery .main { overflow: hidden; } .gallery .main #gimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.gallery .thumbs button { overflow: hidden; } .gallery .thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gallery .nav { z-index: 2; }

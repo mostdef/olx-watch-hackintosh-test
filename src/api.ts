@@ -7,10 +7,11 @@ import { itemSeries, itemDistribution } from './core/stats.ts';
 import { recentChanges } from './core/changes.ts';
 import { buildSearchUrl, parseSearchUrl, scopeReason } from './olx/search.ts';
 import { CategoryIndex, loadCategories } from './olx/categories.ts';
-import { parseListingPage } from './olx/parse.ts';
+import { parseListingPage, smallPhotoUrl } from './olx/parse.ts';
 import { OlxClient } from './olx/client.ts';
 import { scrapeItem, scrapeAll, isRunning } from './scraper.ts';
 import { schedulerState } from './scheduler.ts';
+import { ensureThumb, THUMB_DIR } from './photos.ts';
 import { getMailConfig, type MailConfig } from './mail/config.ts';
 import { mailStatus } from './mail/service.ts';
 import { buildDigest, parseSince, renderDigestHtml } from './core/digest.ts';
@@ -37,7 +38,7 @@ const clean = (k: string, v: any) => {
 const offerRow = (r: any) => ({
   ...r,
   photos: JSON.parse(r.photos_local || '[]') as string[],
-  remote_photos: JSON.parse(r.photos_remote || '[]') as string[],
+  remote_photos: (JSON.parse(r.photos_remote || '[]') as string[]),
   params: JSON.parse(r.params || '{}'),
   photos_local: undefined, photos_remote: undefined,
 });
@@ -178,7 +179,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       const kept: any[] = [], dropped: any[] = [];
       for (const o of page.offers) {
         const why = scopeReason({ require: cfg.require_terms, exclude: cfg.exclude_terms, condition: cfg.condition, price_min: cfg.price_min, price_max: cfg.price_max }, o);
-        const row = { id: o.id, title: o.title, price: o.price, currency: o.currency, location: o.location, photo: o.photos[0] ?? null, url: o.url, seller_type: o.sellerType };
+        const row = { id: o.id, title: o.title, price: o.price, currency: o.currency, location: o.location, photo: smallPhotoUrl(o.photos[0]), url: o.url, seller_type: o.sellerType };
         (why ? dropped : kept).push(why ? { ...row, reason: why } : row);
       }
       return c.json({ url, open_url: buildSearchUrl(cfg, 0, { withCondition: true }), cached, total: page.totalElements, pages: page.totalPages, fetched: page.offers.length,
@@ -219,7 +220,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND ${where}
       ORDER BY oi.first_seen DESC, o.id DESC LIMIT 500`;
     const rows = (view === 'removed' || view === 'scope' ? db.prepare(sql).all(id) : db.prepare(sql).all(id, view)) as any[];
-    return c.json(rows.map((r) => { const o = offerRow(r); delete o.description; return o; }));
+    return c.json(rows.map((r) => { const o = offerRow(r); delete (o as any).description; o.remote_photos = o.remote_photos.slice(0, 1); return o; }));
   });
 
   app.post('/api/items/:id/offers/:oid/decision', async (c) => {
@@ -273,6 +274,19 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     } catch { return c.text('not found', 404); }
   });
 
+  // small thumbnails for list pages (generated on first request if missing); immutable like the originals
+  app.get('/thumbs/*', async (c) => {
+    const rel = normalize(decodeURIComponent(c.req.path.replace(/^\/thumbs\//, '')));
+    if (rel.startsWith('..') || !/^[\w-]+\/\d+\.jpg$/.test(rel)) return c.text('not found', 404);
+    // the stored original may have any extension; find it via the offer's local list
+    const row = db.prepare('SELECT photos_local FROM offers WHERE id=?').get(rel.split('/')[0]) as any;
+    const stem = rel.replace(/\.jpg$/, '');
+    const orig = row ? (JSON.parse(row.photos_local) as string[]).find((f) => f.replace(/\.[a-z0-9]+$/i, '') === stem) : null;
+    const out = orig ? await ensureThumb(orig) : null;
+    if (!out) return c.text('not found', 404);
+    return new Response(await readFile(out), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } });
+  });
+
   // static UI
   const PUB = resolve('public');
   app.get('*', async (c) => {
@@ -286,4 +300,5 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   return app;
 }
 
+void THUMB_DIR;
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2' };

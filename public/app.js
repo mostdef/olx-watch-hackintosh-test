@@ -17,6 +17,10 @@ const ago = (iso) => {
 const COLORS = ['#5ee0ff', '#a78bfa', '#7dffb2', '#ffc46b', '#f472b6', '#fb923c', '#60a5fa', '#c4f13b'];
 const RANGES = [['24h', '24h'], ['7d', '7d'], ['30d', '30d'], ['90d', '90d'], ['1y', '1y'], ['all', 'All']];
 
+// Lists load ~480px thumbnails (lazy, sized); full-size originals only in the offer-page gallery.
+const stemOf = (f) => f.replace(/\.[a-z0-9]+$/i, '');
+const thumbSrc = (o) => (o.photos?.[0] ? `/thumbs/${stemOf(o.photos[0])}.jpg` : (o.remote_photos?.[0] || '').replace(/;s=\d+x\d+/, ';s=480x360') || null);
+const PAGE = 24; // cards rendered per list before "show more"
 const store = {
   get(k, d) { try { return localStorage.getItem('olxw.' + k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('olxw.' + k, v); } catch {} },
@@ -120,7 +124,7 @@ function card(it, n) {
 async function viewItem(id, tab) {
   tab = tab || store.get('tab', 'pending');
   app.innerHTML = '<div class="skeleton" style="height:420px"></div>';
-  let showLines = store.get('lines', '1') === '1', showAvg = true, showMin = true;
+  let showLines = store.get('lines', '1') === '1', showAvg = true, showMin = true, shown = PAGE;
   const load = async () => {
     const [d, offers] = await Promise.all([api(`/items/${id}?range=${range}`), api(`/items/${id}/offers?view=${tab}`)]);
     const running = await refreshShell();
@@ -153,7 +157,7 @@ async function viewItem(id, tab) {
       <div class="panel"><div class="card-h"><h2>Price distribution · approved offers</h2><span class="muted" style="font-size:12px">box = middle 50 % · bar = median · dots = individual offers${it.baseline_at ? ' · opening snapshot ' + dt.format(Date.parse(it.baseline_at)) : ''}</span></div><div id="dist"></div></div>
       <div class="tabs" id="tabs">${[['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])].map(([k, l, n]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}<span class="c">${n}</span></button>`).join('')}
         <div class="grow"></div>${tab === 'pending' && offers.length > 1 ? '<button class="btn sm no" id="rejall" style="align-self:center">Reject all pending</button>' : ''}</div>
-      <div class="offers" id="offers">${offers.length ? offers.map((o, i) => offerCard(o, tab, i)).join('') : `<div class="empty-state" style="grid-column:1/-1">${{ pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' }[tab]}</div>`}</div>
+      <div class="offers" id="offers">${offers.length ? offers.slice(0, shown).map((o, i) => offerCard(o, tab, i)).join('') + moreBtn(offers.length - shown) : `<div class="empty-state" style="grid-column:1/-1">${{ pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' }[tab]}</div>`}</div>
       <div class="panel"><div class="card-h"><h2>Recent scans</h2></div><table class="t"><tr><th>When</th><th>Status</th><th class="r">Pages</th><th class="r">Found</th><th class="r">New</th><th class="r">Price Δ</th><th class="r">Gone</th></tr>${d.runs.map((r) => `<tr><td>${ago(r.started_at)}</td><td><span class="tag ${r.status === 'ok' ? 'approved' : r.status === 'running' ? 'pending' : 'gone'}">${r.status}</span></td><td class="r mono">${r.pages}</td><td class="r mono">${r.found}</td><td class="r mono">${r.new_offers}</td><td class="r mono">${r.price_changes}</td><td class="r mono">${r.removed}</td></tr>`).join('') || '<tr><td colspan=7 class="muted">Never scanned.</td></tr>'}</table></div>
     </div>`;
     const series = [];
@@ -171,17 +175,20 @@ async function viewItem(id, tab) {
     $('#scan').onclick = async () => { try { await api(`/items/${id}/scrape`, { method: 'POST', body: {} }); toast('Scan started'); } catch (er) { toast(er.message, true); } load(); };
     $('#edit').onclick = () => { location.hash = `#/item/${id}/edit`; };
     $('#rejall')?.addEventListener('click', async () => { if (!confirm(`Reject all ${offers.length} pending offers for ${it.name}? You can restore them from the Rejected tab.`)) return; await api(`/items/${id}/decisions`, { method: 'POST', body: { ids: offers.map((o) => o.id), status: 'rejected' } }); toast('Rejected ' + offers.length); load(); });
-    $('#offers').onclick = (e) => decisionClick(e, id, load);
+    $('#offers').onclick = (e) => {
+      if (e.target.closest('[data-more]')) { shown += PAGE; render(d, offers); return; }
+      decisionClick(e, id, load);
+    };
   };
   await load();
 }
 
 function offerCard(o, tab, i = 0, itemId) {
-  const ph = o.photos[0] ? `style="background-image:url('/photos/${esc(o.photos[0])}')"` : (o.remote_photos[0] ? `style="background-image:url('${esc(o.remote_photos[0])}')"` : '');
+  const src = thumbSrc(o);
   const delta = o.first_price && o.price != null && o.first_price !== o.price ? ((o.price - o.first_price) / o.first_price) * 100 : null;
   const btn = { pending: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn no" data-d="rejected">✕ Reject</button>`, approved: `<button class="btn" data-d="pending">Back to pending</button><button class="btn no" data-d="rejected">✕ Reject</button>`, rejected: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn" data-d="pending">Restore to pending</button>`, removed: `<button class="btn" data-d="pending">Back to pending</button>`, scope: `<button class="btn ok" data-d="approved" title="Put it back into scope and the graphs">✓ Re-approve</button><button class="btn no" data-d="rejected">✕ Reject</button>` };
   return `<article class="panel offer hover" style="--i:${Math.min(i, 14)}" data-oid="${o.id}">
-    <a class="ph ${ph ? '' : 'none'}" href="#/offer/${o.id}" ${ph}>${o.photos.length > 1 ? `<span class="ct">${o.photos.length} 📷</span>` : ''}</a>
+    <a class="ph ${src ? '' : 'none'}" href="#/offer/${o.id}">${src ? `<img src="${esc(src)}" width="480" height="360" loading="lazy" decoding="async" alt="">` : ''}${o.photos.length > 1 ? `<span class="ct">${o.photos.length} 📷</span>` : ''}</a>
     <div class="b"><a class="ti" href="#/offer/${o.id}">${esc(o.title)}</a>
       <div class="row between"><span class="pr">${o.price != null ? money(o.price, o.currency) : esc(o.price_label || '—')}</span>${delta != null ? `<span class="delta ${delta < 0 ? 'down' : 'up'}">${delta < 0 ? '▼' : '▲'} ${Math.abs(delta).toFixed(1)}%</span>` : ''}</div>
       <div class="meta"><span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
@@ -200,15 +207,33 @@ async function decisionClick(e, itemId, reload) {
   } catch (er) { toast(er.message, true); b.disabled = false; }
 }
 
+const moreBtn = (left) => (left > 0 ? `<div style="grid-column:1/-1;text-align:center"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more <span class="muted">(${left} left)</span></button></div>` : '');
+
 /* ---------- inbox (all pending) ---------- */
 async function viewInbox() {
   app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
   const o = await api('/overview?range=7d');
   setPending(o.stats.pending); refreshShell(o);
-  const lists = await Promise.all(o.items.filter((i) => i.counts.pending).map(async (it) => [it, await api(`/items/${it.id}/offers?view=pending`)]));
-  app.innerHTML = `<div class="stack fade"><div><h1>Inbox</h1><div class="muted">${o.stats.pending} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div>
-    ${lists.length ? lists.map(([it, offers]) => `<section><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${offers.length}</span></h2></div><div class="offers" data-item="${it.id}">${offers.map((x, i) => offerCard(x, 'pending', i)).join('')}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
-  app.querySelectorAll('.offers[data-item]').forEach((g) => g.onclick = (e) => decisionClick(e, g.dataset.item, viewInbox));
+  const lists = await Promise.all(o.items.filter((i) => i.counts.pending).map(async (it) => [it, await api(`/items/${it.id}/offers?view=pending`), { shown: 12 }]));
+  const draw = () => {
+    app.innerHTML = `<div class="stack fade"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[1].length, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div>
+    ${lists.length ? lists.map(([it, offers, st]) => `<section data-sec="${it.id}"><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${offers.length}</span></h2></div><div class="offers" data-item="${it.id}">${offers.slice(0, st.shown).map((x, i) => offerCard(x, 'pending', i)).join('')}${moreBtn(offers.length - st.shown)}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
+    app.querySelectorAll('.offers[data-item]').forEach((g) => g.onclick = async (e) => {
+      const entry = lists.find((l) => String(l[0].id) === g.dataset.item);
+      if (e.target.closest('[data-more]')) { entry[2].shown += PAGE; draw(); return; }
+      const b = e.target.closest('[data-d]'); if (!b) return;
+      const card = b.closest('[data-oid]'); b.disabled = true;
+      try {
+        await api(`/items/${g.dataset.item}/offers/${card.dataset.oid}/decision`, { method: 'POST', body: { status: b.dataset.d } });
+        card.classList.add('leaving');
+        entry[1] = entry[1].filter((x) => x.id !== card.dataset.oid);
+        setTimeout(draw, 260);   // re-render only what is still visible (no refetch, no scroll reset of the data)
+        setPending(lists.reduce((a, l) => a + l[1].length, 0));
+        toast({ approved: 'Approved — now counts in the charts', rejected: 'Rejected — it won’t come back', pending: 'Moved back to pending' }[b.dataset.d]);
+      } catch (er) { toast(er.message, true); b.disabled = false; }
+    });
+  };
+  draw();
 }
 
 /* ---------- offer page ---------- */
@@ -217,6 +242,7 @@ async function viewOffer(id) {
   let d; try { d = await api('/offers/' + id); } catch { app.innerHTML = '<div class="empty-state">Offer not found. <a href="#/">Back</a></div>'; return; }
   refreshShell();
   const o = d.offer; const photos = o.photos.length ? o.photos.map((p) => '/photos/' + p) : o.remote_photos;
+  const thumbs = o.photos.length ? o.photos.map((p) => `/thumbs/${stemOf(p)}.jpg`) : o.remote_photos.map((u) => u.replace(/;s=\d+x\d+/, ';s=240x180'));
   let cur = 0;
   const priced = d.history.filter((h) => h.price != null);
   const first = priced[0], lastH = priced.at(-1);
@@ -224,7 +250,7 @@ async function viewOffer(id) {
   app.innerHTML = `<div class="stack fade"><div><a class="muted" href="javascript:history.back()">← Back</a>
     <div class="row between" style="margin-top:4px"><h1 style="max-width:820px">${esc(o.title)}</h1><a class="btn primary" href="${esc(o.url)}" target="_blank" rel="noopener">Open on OLX ↗</a></div></div>
     <div class="offer-grid"><div class="gallery panel">
-      ${photos.length ? `<div class="main" id="gm"><button class="nav l" aria-label="Previous photo">‹</button><button class="nav r" aria-label="Next photo">›</button></div><div class="thumbs" id="gt">${photos.map((p, i) => `<button data-i="${i}" style="background-image:url('${esc(p)}')" aria-label="Photo ${i + 1}"></button>`).join('')}</div>` : '<div class="empty-state">No photos</div>'}
+      ${photos.length ? `<div class="main" id="gm"><img id="gimg" width="864" height="648" decoding="async" alt=""><button class="nav l" aria-label="Previous photo">‹</button><button class="nav r" aria-label="Next photo">›</button></div><div class="thumbs" id="gt">${thumbs.map((p, i) => `<button data-i="${i}" aria-label="Photo ${i + 1}"><img src="${esc(p)}" width="76" height="58" loading="lazy" decoding="async" alt=""></button>`).join('')}</div>` : '<div class="empty-state">No photos</div>'}
     </div>
     <div class="stack">
       <div class="panel"><div class="row between"><div class="big" style="font-size:32px">${o.price != null ? money(o.price, o.currency) : esc(o.price_label || '—')}</div>${gone ? '<span class="tag gone">gone from OLX</span>' : '<span class="tag approved">live</span>'}</div>
@@ -237,7 +263,7 @@ async function viewOffer(id) {
     <div class="panel"><div class="card-h"><h2>Price history</h2><span class="muted" style="font-size:12px">${d.history.length} observations</span></div><div id="ph"></div></div>
     <div class="grid2"><div class="panel"><div class="card-h"><h2>Description</h2></div><div class="desc">${esc(o.description) || '<span class="muted">No description.</span>'}</div></div>
       <div class="panel"><div class="card-h"><h2>Observations</h2></div><div style="max-height:360px;overflow:auto"><table class="t"><tr><th>When</th><th class="r">Price</th><th class="r">Δ</th></tr>${[...d.history].reverse().map((h, i, arr) => { const prev = arr[i + 1]; const dl = prev && prev.price != null && h.price != null ? h.price - prev.price : 0; return `<tr><td>${dt.format(Date.parse(h.t))}${d.baselines.includes(h.t) ? ' <span class="tag gone" title="First scan of a tracked item: history starts here">opening snapshot</span>' : ''}</td><td class="r mono">${h.price != null ? money(h.price, h.currency) : '—'}</td><td class="r mono delta ${dl < 0 ? 'down' : dl > 0 ? 'up' : 'flat'}">${dl ? (dl > 0 ? '+' : '') + PLN.format(dl) : '·'}</td></tr>`; }).join('')}</table></div></div></div></div>`;
-  const setPhoto = (i) => { cur = (i + photos.length) % photos.length; const gm = $('#gm'); if (!gm) return; gm.style.backgroundImage = `url('${photos[cur]}')`; $('#gt').querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === cur)); };
+  const setPhoto = (i) => { cur = (i + photos.length) % photos.length; const gm = $('#gm'); if (!gm) return; const im = $('#gimg'); im.src = photos[cur]; im.fetchPriority = 'high'; if (photos[cur + 1]) { const pre = new Image(); pre.decoding = 'async'; pre.src = photos[cur + 1]; } $('#gt').querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === cur)); };
   if (photos.length) { setPhoto(0); $('#gt').onclick = (e) => { const i = e.target.closest('[data-i]')?.dataset.i; if (i != null) setPhoto(+i); }; $('#gm .l').onclick = () => setPhoto(cur - 1); $('#gm .r').onclick = () => setPhoto(cur + 1); }
   const pts = priced.map((h) => [Date.parse(h.t), h.price]);
   charts.push(lineChart($('#ph'), { id: 'ph', height: 260, yFmt: (v) => money(v), tMax: gone ? undefined : Date.now(), markers: d.baselines.map((b) => ({ t: Date.parse(b), label: 'opening snapshot' })), series: [{ key: 'p', label: 'Price', color: '#5ee0ff', width: 2.4, step: true, glow: true, area: true, dots: pts.length < 40, points: pts, endAt: gone ? undefined : Date.now() }], empty: 'No priced observations' }));

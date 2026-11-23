@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { DB, PHOTO_DIR, nowIso } from './db.ts';
+import { ensureThumb, isImageBuffer } from './photos.ts';
 import { OlxClient, BlockedError } from './olx/client.ts';
 import { parseListingPage, ParseError, type ParsedOffer } from './olx/parse.ts';
 import { buildSearchUrl, scopeReason } from './olx/search.ts';
@@ -89,9 +90,11 @@ export async function downloadPhotos(db: DB, client: OlxClient, offerIds: string
     for (let i = 0; i < remote.length; i++) {
       try {
         const { data, type } = await client.getBinary(remote[i]);
+        if (!type.startsWith('image/') || !isImageBuffer(data)) continue; // never store an error page as a photo
         const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
         writeFileSync(`${PHOTO_DIR}/${id}/${i}.${ext}`, data);
         local.push(`${id}/${i}.${ext}`);
+        await ensureThumb(`${id}/${i}.${ext}`);
       } catch (e) {
         if (e instanceof BlockedError) { set.run(JSON.stringify(local), id); throw e; }
       }

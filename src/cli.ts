@@ -21,6 +21,10 @@ else if (cmd === 'scrape') {
 } else if (cmd === 'demo') {
   const { buildDemo } = await import('./demo.ts');
   buildDemo(db);
+} else if (cmd === 'photos-repair') {
+  const { repairPhotos, backfillThumbs } = await import('./photos.ts');
+  console.log('repair:', repairPhotos(db));
+  console.log('thumbnails created:', await backfillThumbs(db));
 } else if (cmd === 'mail-test') {
   const cfg = getMailConfig();
   if (!cfg.configured) { console.error('Mail is not configured: fill RESEND_API_KEY, MAIL_FROM and MAIL_TO in .env (see .env.example).'); process.exit(1); }

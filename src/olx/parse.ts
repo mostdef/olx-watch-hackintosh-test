@@ -101,3 +101,6 @@ export function parseListingPage(html: string): ParsedPage {
   }
   return { offers, page: l.pageNumber ?? 0, totalPages: l.totalPages ?? 1, totalElements: l.totalElements ?? offers.length };
 }
+
+/** OLX CDN serves resized variants via `;s=WxH`; list views never need the 864x1152 original. */
+export const smallPhotoUrl = (u: string | null | undefined, w = 480, h = 360) => (u ? u.replace(/;s=\d+x\d+/, `;s=${w}x${h}`) : null);

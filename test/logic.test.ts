@@ -177,3 +177,32 @@ test('offer lines are clipped to the range with a carry-in point', async () => {
   assert.deepEqual(clipToRange([[7, 10]], 6), [[7, 10]]);
   assert.deepEqual(clipToRange([[1, 10]], null), [[1, 10]]);
 });
+
+test('seed: NX650/NX500/Rolex items, legacy Dominator item retired, tight filters', async () => {
+  const { seedItems, SEED_ITEMS } = await import('../src/seed.ts');
+  const { matchesFilter } = await import('../src/olx/search.ts');
+  const db = openDb(':memory:');
+  db.prepare("INSERT INTO items (name, query, created_at) VALUES ('Honda Dominator NSX','honda dominator',?)").run(nowIso());
+  seedItems(db);
+  const names = (db.prepare('SELECT name FROM items').all() as any[]).map((r) => r.name);
+  assert.ok(!names.includes('Honda Dominator NSX'));
+  for (const n of ['Honda NX650 Dominator', 'Honda NX500', 'Rolex Explorer II']) assert.ok(names.includes(n), n);
+  assert.equal(seedItems(db), 0, 'idempotent');
+  const f = (n: string) => SEED_ITEMS.find((s) => s.name === n)! as any;
+  const ok = (n: string, t: string) => matchesFilter({ require: f(n).require_terms, exclude: f(n).exclude_terms }, t);
+  assert.ok(ok('Honda NX650 Dominator', 'Honda NX 650 Dominator 2001, w oryginalnym kolorze'));
+  assert.ok(!ok('Honda NX650 Dominator', 'Honda NX650 owiewki + szyba'));
+  assert.ok(ok('Honda NX500', 'Honda NX500 2024 salon PL'));
+  assert.ok(!ok('Honda NX500', 'Honda NX500 klocki hamulcowe'));
+  assert.ok(ok('Rolex Explorer II', 'Rolex Explorer II 216570 white, komplet'));
+  assert.ok(!ok('Rolex Explorer II', 'Rolex Explorer II REPLIKA AAA'));
+  assert.ok(!ok('Rolex Explorer II', 'Pasek do Rolex Explorer II'));
+  assert.ok(!ok('Rolex Explorer II', 'Rolex Submariner 116610'));
+  assert.ok(!ok('Rolex Explorer II', 'Zegarek Explorer II typ 16570'));
+  // a retired item with owner decisions is kept
+  const db2 = openDb(':memory:');
+  db2.prepare("INSERT INTO items (name, query, created_at) VALUES ('Honda Dominator NSX','x',?)").run(nowIso());
+  ingestObservation(db2, 1, [offer('9', 1)], T(0), true); setDecision(db2, 1, '9', 'approved');
+  seedItems(db2);
+  assert.ok((db2.prepare("SELECT 1 FROM items WHERE name='Honda Dominator NSX'").get()));
+});

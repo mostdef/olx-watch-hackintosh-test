@@ -13,8 +13,9 @@ npm install
 npm start            # http://localhost:4747   (PORT=… to change)
 ```
 
-First start creates `data/olx-watch.db` and seeds the tracked items (Honda XR600R, Honda Dominator,
-Line 6 Helix LT, Helix Floor, Xbox Series X, Fender Princeton Reverb '65 and '68 — all separate items).
+First start creates `data/olx-watch.db` and seeds the tracked items (Honda XR600R, Honda NX650 Dominator, Honda NX500,
+Line 6 Helix LT, Helix Floor, Xbox Series X, Fender Princeton Reverb '65 and '68, Rolex Explorer II — all separate items).
+New seed entries added by later versions are inserted with `npm run seed` (idempotent; never re-adds items you deleted unless you run it).
 The server scans every enabled item automatically when the last successful pass is older than 6 h
 (first scan ~15 s after start). You can also press **Scan all now** in the UI, or run it from the shell:
 
@@ -38,6 +39,14 @@ Keep it running in a terminal (or `launchd`/`pm2`) to get the "few times a day" 
 ### Preview with synthetic data
 `OLX_WATCH_DB=data/demo.db npm run seed:demo && OLX_WATCH_DB=data/demo.db OLX_WATCH_SCHEDULE=off npm start`
 fills a throw-away DB with 100 days of **fake** history (offers titled `[DEMO]`) to see populated graphs. It refuses to write to the real DB.
+
+> **Rolex Explorer II — verify authenticity yourself before buying.** High-value watches are heavily counterfeited and scammed on OLX.
+> The seeded search is deliberately tight (needs `rolex` + an Explorer II reference, price ≥ 10 000 zł, excludes straps/parts and
+> replica/kopia/imitacja/fake wording), but no filter detects a good fake: get service papers, check serials, use a watchmaker/authenticator.
+
+## Phone / remote access (Tailscale)
+The server binds 127.0.0.1 only. To reach it from your phone, expose it inside your tailnet (never public): `tailscale serve --bg 4747`
+(not `tailscale funnel`), then open `https://<machine>.<tailnet>.ts.net`. Undo with `tailscale serve --https=443 off`.
 
 ## How it works
 

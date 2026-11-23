@@ -7,6 +7,7 @@ import { startScheduler } from './scheduler.ts';
 
 const db = openDb();
 if ((db.prepare('SELECT COUNT(*) c FROM items').get() as any).c === 0) console.log(`Seeded ${seedItems(db)} tracked items`);
+db.prepare("UPDATE scrape_runs SET status='error', finished_at=?, message='interrupted (process stopped)' WHERE status='running'").run(new Date().toISOString());
 const client = new OlxClient();
 const app = createApp(db, client);
 const port = Number(process.env.PORT ?? 4747);

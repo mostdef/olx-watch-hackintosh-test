@@ -10,7 +10,9 @@ let s = 42;
 const rnd = () => ((s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296);
 const BASE: Record<string, [number, string[]]> = {
   'Honda XR600R': [12500, ['Kraków', 'Opole', 'Rzeszów', 'Poznań']],
-  'Honda Dominator NSX': [14500, ['Warszawa', 'Gdańsk', 'Lublin']],
+  'Honda NX650 Dominator': [14500, ['Warszawa', 'Gdańsk', 'Lublin']],
+  'Honda NX500': [32000, ['Kraków', 'Łódź']],
+  'Rolex Explorer II': [45000, ['Warszawa']],
   'Line 6 Helix LT': [3900, ['Warszawa', 'Wrocław', 'Łódź']],
   'Line 6 Helix Floor': [4300, ['Katowice', 'Poznań']],
   'Xbox Series X': [1950, ['Warszawa', 'Gdynia', 'Szczecin', 'Lublin', 'Kraków']],

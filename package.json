@@ -18,6 +18,7 @@
     "test": "node --disable-warning=ExperimentalWarning --import tsx --import ./test/setup.ts --test \"test/*.test.ts\"",
     "photos:repair": "node --disable-warning=ExperimentalWarning --import tsx src/cli.ts photos-repair",
     "perf:check": "node scripts/measure.mjs http://localhost:4747 --check",
+    "loadtest": "node scripts/loadtest.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

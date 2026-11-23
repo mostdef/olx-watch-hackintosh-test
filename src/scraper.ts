@@ -18,8 +18,10 @@ export interface RunSummary { itemId: number; status: 'ok' | 'partial' | 'blocke
 /** Hooks so other modules (mail) can react to a finished scan without the scraper knowing about them. */
 export const scanHooks: { afterScan?: (itemId: number, summary: RunSummary) => void | Promise<unknown> } = {};
 
+const yieldLoop = () => new Promise<void>((r) => setImmediate(r)); // let pending requests run between heavy synchronous steps
 const running = new Set<number>();
 export const isRunning = (id: number) => running.has(id);
+export const runningItems = () => [...running];
 
 export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts: { photos?: boolean } = {}): Promise<RunSummary> {
   const item = db.prepare('SELECT * FROM items WHERE id=?').get(itemId) as ItemRow | undefined;
@@ -37,7 +39,9 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
       for (let p = 0; p < Math.min(item.max_pages, totalPages || 1); p++) {
         const url = buildSearchUrl(item, p);
         const { html } = await client.getHtml(url);
+        await yieldLoop();
         const page = parseListingPage(html);
+        await yieldLoop();
         if (page.noListing) throw new ParseError('OLX returned no result list for this search (unsupported filter, wrong category/location?) — nothing was changed');
         sum.pages++;
         totalPages = page.totalPages;
@@ -58,7 +62,9 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
     const offers = [...collected.values()].filter((o) => !scopeReason({ require: item.require_terms, exclude: item.exclude_terms, condition: item.condition, price_min: item.price_min, price_max: item.price_max }, o));
     sum.found = offers.length;
     const at = startedAt; // one timestamp per pass so removal detection is exact
+    await yieldLoop();
     const r = ingestObservation(db, itemId, offers, at, complete);
+    await yieldLoop();
     sum.newOffers = r.newOffers.length;
     sum.priceChanges = r.priceChanges.length;
     sum.removed = r.removed.length;

@@ -10,17 +10,36 @@ import { OlxClient } from './olx/client.ts';
 import { createApp } from './api.ts';
 import { startScheduler } from './scheduler.ts';
 
+import { installCrashHandlers, health, resetLag } from './health.ts';
+import { log } from './log.ts';
+installCrashHandlers();
 const db = openDb();
-if ((db.prepare('SELECT COUNT(*) c FROM items').get() as any).c === 0) console.log(`Seeded ${seedItems(db)} tracked items`);
+log('info', 'boot', { pid: process.pid, node: process.version, cwd: process.cwd() });
+if ((db.prepare('SELECT COUNT(*) c FROM items').get() as any).c === 0) log('info', 'seeded items', { n: seedItems(db) });
 db.prepare("UPDATE scrape_runs SET status='error', finished_at=?, message='interrupted (process stopped)' WHERE status='running'").run(new Date().toISOString());
 const client = new OlxClient();
-{ const r = repairPhotos(db); if (r.offersReset || r.orphansRemoved) console.log('photos repaired:', r); backfillThumbs(db).then((n) => n && console.log(`thumbnails created: ${n}`)).catch(() => {}); }
 const mailCfg = getMailConfig();
 const app = createApp(db, client, mailCfg);
 scanHooks.afterScan = (id) => sendAlertForItem(db, id, { cfg: mailCfg });
 const port = Number(process.env.PORT ?? 4747);
-serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
-  console.log(`olx-watch running at http://localhost:${port}`);
+const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
+  resetLag(); // lag stats start now: module loading before this point is not request-affecting
+  log('info', 'listening', { port, base_url: mailCfg.baseUrl, boot_ms: Math.round(process.uptime() * 1000) });
   startScheduler(db, client);
+  // housekeeping runs AFTER the server is already answering, in small yielding batches (never blocks requests)
+  setTimeout(async () => {
+    health.counters.repairRunning = true; health.counters.bootStep = 'photo-repair';
+    try {
+      const t0 = Date.now(); const r = await repairPhotos(db);
+      log(r.offersReset ? 'warn' : 'info', 'photo repair finished', { ...r, ms: Date.now() - t0 });
+      health.counters.bootStep = 'thumb-backfill';
+      const t1 = Date.now(); const n = await backfillThumbs(db);
+      if (n) log('info', 'thumbnails created', { n, ms: Date.now() - t1 });
+    } catch (e) { log('error', 'housekeeping failed', { error: String(e) }); }
+    finally { health.counters.repairRunning = false; health.counters.bootStep = 'ready'; }
+  }, 3000);
   startMail(db, { cfg: mailCfg });
-});
+}) as import('node:http').Server;
+server.requestTimeout = 60_000; server.headersTimeout = 20_000; server.keepAliveTimeout = 5_000;
+server.on('error', (e) => { log('fatal', 'server error', { error: String(e) }); process.exit(1); });
+void health;

@@ -65,9 +65,9 @@ test('repair: corrupt stored photos reset the offer for re-download, orphan fold
   mkdirSync(`${PHOTO_DIR}/p1`, { recursive: true }); writeFileSync(`${PHOTO_DIR}/p1/0.jpg`, '<!doctype html>not an image at all');
   db.prepare("UPDATE offers SET photos_local='[\"p1/0.jpg\"]' WHERE id='p1'").run();
   mkdirSync(`${PHOTO_DIR}/ghost`, { recursive: true }); writeFileSync(`${PHOTO_DIR}/ghost/0.jpg`, 'x');
-  assert.equal(repairPhotos(db).orphansRemoved, 0, 'orphans untouched by default');
+  assert.equal((await repairPhotos(db)).orphansRemoved, 0, 'orphans untouched by default');
   mkdirSync(`${PHOTO_DIR}/p1`, { recursive: true }); writeFileSync(`${PHOTO_DIR}/p1/0.jpg`, '<!doctype html>not an image at all');
-  const r = repairPhotos(db, { removeOrphans: true });
+  const r = await repairPhotos(db, { removeOrphans: true });
   assert.equal(r.offersReset, 0); assert.ok(r.orphansRemoved >= 1);
   assert.equal((db.prepare("SELECT photos_local p FROM offers WHERE id='p1'").get() as any).p, '[]');
   assert.ok(!existsSync(`${PHOTO_DIR}/ghost`));

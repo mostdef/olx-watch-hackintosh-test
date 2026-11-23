@@ -23,7 +23,7 @@ else if (cmd === 'scrape') {
   buildDemo(db);
 } else if (cmd === 'photos-repair') {
   const { repairPhotos, backfillThumbs } = await import('./photos.ts');
-  console.log('repair:', repairPhotos(db, { removeOrphans: arg === '--orphans' }));
+  console.log('repair:', await repairPhotos(db, { removeOrphans: arg === '--orphans', full: true }));
   console.log('thumbnails created:', await backfillThumbs(db));
 } else if (cmd === 'mail-test') {
   const cfg = getMailConfig();

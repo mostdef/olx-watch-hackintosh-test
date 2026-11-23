@@ -5,6 +5,9 @@ import { dirname } from 'node:path';
 import sharp from 'sharp';
 import { DATA_DIR, PHOTO_DIR, type DB } from './db.ts';
 
+sharp.concurrency(2);            // at most 2 libvips threads: never starve the event loop / other work
+sharp.cache({ memory: 48, files: 0, items: 100 }); // bound libvips' cache (RSS)
+
 export const THUMB_DIR = process.env.OLX_WATCH_THUMBS ?? `${DATA_DIR}/thumbs`;
 export const THUMB_WIDTH = 480;
 
@@ -24,13 +27,21 @@ export function isImageFile(path: string): boolean {
 export const thumbFile = (rel: string) => `${THUMB_DIR}/${rel.replace(/\.[a-z0-9]+$/i, '')}.jpg`;
 
 const inflight = new Map<string, Promise<string | null>>();
+// at most 2 thumbnails being generated at once, however many requests ask for them
+let active = 0; const waiters: Array<() => void> = [];
+async function slot<T>(fn: () => Promise<T>): Promise<T> {
+  if (active >= 2) await new Promise<void>((r) => waiters.push(r));
+  active++;
+  try { return await fn(); } finally { active--; waiters.shift()?.(); }
+}
+export const thumbQueueDepth = () => waiters.length + active;
 /** Create (or reuse) the ~480px JPEG thumbnail of a stored photo. Returns its path or null if the source is unusable. */
 export function ensureThumb(rel: string): Promise<string | null> {
   const out = thumbFile(rel);
   if (existsSync(out)) return Promise.resolve(out);
   let p = inflight.get(out);
   if (!p) {
-    p = (async () => {
+    p = slot(async () => {
       const src = `${PHOTO_DIR}/${rel}`;
       if (!existsSync(src) || !isImageFile(src)) return null;
       try {
@@ -39,22 +50,38 @@ export function ensureThumb(rel: string): Promise<string | null> {
         writeFileSync(out, buf);
         return out;
       } catch { return null; }
-    })().finally(() => inflight.delete(out));
+    }).finally(() => inflight.delete(out));
     inflight.set(out, p);
   }
   return p;
 }
 
-/** Drop photo files that are not images (e.g. an error page saved as .jpg) and reset those offers so photos are re-downloaded. */
-export function repairPhotos(db: DB, opts: { removeOrphans?: boolean } = {}): { checked: number; offersReset: number; orphansRemoved: number } {
+const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
+const kvGet = (db: DB, k: string) => (db.prepare('SELECT value v FROM kv WHERE key=?').get(k) as any)?.v as string | undefined;
+const kvSet = (db: DB, k: string, v: string) => db.prepare('INSERT INTO kv (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, v);
+
+/**
+ * Drop photo files that are not images (e.g. an error page saved as .jpg) and reset those offers so photos are re-downloaded.
+ * Non-blocking (yields every few files) and incremental: after the first full pass only files modified since the previous pass are re-checked,
+ * so a restart does not re-read the whole photo store. Never deletes orphan folders unless asked.
+ */
+export async function repairPhotos(db: DB, opts: { removeOrphans?: boolean; full?: boolean } = {}): Promise<{ checked: number; offersReset: number; orphansRemoved: number }> {
+  const since = opts.full ? 0 : Number(kvGet(db, 'photos_repair_at') ?? 0) - 3600_000; // 1 h overlap
+  const started = Date.now();
   const rows = db.prepare(`SELECT id, photos_local FROM offers WHERE photos_local != '[]'`).all() as { id: string; photos_local: string }[];
-  let checked = 0, offersReset = 0;
+  let checked = 0, offersReset = 0, n = 0;
   const reset = db.prepare(`UPDATE offers SET photos_local='[]' WHERE id=?`);
-  const known = new Set((db.prepare('SELECT id FROM offers').all() as { id: string }[]).map((r) => r.id));
   for (const r of rows) {
+    if (++n % 25 === 0) await yieldLoop();
     const files: string[] = JSON.parse(r.photos_local);
     let bad = false;
-    for (const f of files) { checked++; if (!isImageFile(`${PHOTO_DIR}/${f}`)) { bad = true; break; } }
+    for (const f of files) {
+      const path = `${PHOTO_DIR}/${f}`;
+      let mtime = 0; try { mtime = statSync(path).mtimeMs; } catch { /* missing file counts as bad below */ }
+      if (mtime && mtime < since) continue; // already verified by an earlier pass
+      checked++;
+      if (!isImageFile(path)) { bad = true; break; }
+    }
     if (bad) {
       rmSync(`${PHOTO_DIR}/${r.id}`, { recursive: true, force: true }); rmSync(`${THUMB_DIR}/${r.id}`, { recursive: true, force: true });
       reset.run(r.id); offersReset++;
@@ -63,7 +90,11 @@ export function repairPhotos(db: DB, opts: { removeOrphans?: boolean } = {}): { 
   }
   let orphansRemoved = 0;
   // orphan folders are only removed on explicit request (never automatically: a wrong DB/dir pairing would wipe real photos)
-  if (opts.removeOrphans && existsSync(PHOTO_DIR)) for (const d of readdirSync(PHOTO_DIR)) if (!known.has(d)) { rmSync(`${PHOTO_DIR}/${d}`, { recursive: true, force: true }); rmSync(`${THUMB_DIR}/${d}`, { recursive: true, force: true }); orphansRemoved++; }
+  if (opts.removeOrphans && existsSync(PHOTO_DIR)) {
+    const known = new Set((db.prepare('SELECT id FROM offers').all() as { id: string }[]).map((r) => r.id));
+    for (const d of readdirSync(PHOTO_DIR)) if (!known.has(d)) { rmSync(`${PHOTO_DIR}/${d}`, { recursive: true, force: true }); rmSync(`${THUMB_DIR}/${d}`, { recursive: true, force: true }); orphansRemoved++; }
+  }
+  kvSet(db, 'photos_repair_at', String(started));
   return { checked, offersReset, orphansRemoved };
 }
 
@@ -75,7 +106,7 @@ export function backfillThumbs(db: DB): Promise<number> {
     let n = 0;
     const rows = db.prepare(`SELECT photos_local FROM offers WHERE photos_local != '[]'`).all() as { photos_local: string }[];
     for (const r of rows) for (const f of JSON.parse(r.photos_local) as string[]) {
-      if (!existsSync(thumbFile(f))) { if (await ensureThumb(f)) n++; await new Promise((res) => setImmediate(res)); }
+      if (!existsSync(thumbFile(f))) { if (await ensureThumb(f)) n++; await yieldLoop(); }
     }
     return n;
   })().finally(() => { thumbJob = null; });

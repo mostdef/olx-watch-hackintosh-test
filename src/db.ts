@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
   removed INTEGER NOT NULL DEFAULT 0,
   message TEXT
 );
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS mail_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL CHECK (kind IN ('digest','alert','test')),

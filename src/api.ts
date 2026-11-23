@@ -9,9 +9,11 @@ import { buildSearchUrl, parseSearchUrl, scopeReason } from './olx/search.ts';
 import { CategoryIndex, loadCategories } from './olx/categories.ts';
 import { parseListingPage, smallPhotoUrl } from './olx/parse.ts';
 import { OlxClient } from './olx/client.ts';
-import { scrapeItem, scrapeAll, isRunning } from './scraper.ts';
+import { scrapeItem, scrapeAll, isRunning, photoQueueSize, runningItems } from './scraper.ts';
 import { schedulerState } from './scheduler.ts';
 import { ensureThumb, THUMB_DIR } from './photos.ts';
+import { health, healthReport } from './health.ts';
+import { log } from './log.ts';
 import { getMailConfig, type MailConfig } from './mail/config.ts';
 import { mailStatus } from './mail/service.ts';
 import { buildDigest, parseSince, renderDigestHtml } from './core/digest.ts';
@@ -45,6 +47,21 @@ const offerRow = (r: any) => ({
 
 export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMailConfig()) {
   const app = new Hono();
+
+  // request timing: log anything slower than 1 s; hard 25 s ceiling so a stuck handler can't hang a client forever
+  app.use('*', async (c, next) => {
+    const t0 = Date.now(); health.counters.requests++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((r) => { timer = setTimeout(() => r('timeout'), 25_000); });
+    const res = await Promise.race([next().then(() => 'done' as const), timeout]);
+    clearTimeout(timer);
+    const ms = Date.now() - t0;
+    if (ms > 1000) { health.counters.slowRequests++; log('warn', 'slow request', { method: c.req.method, path: c.req.path, ms, status: c.res?.status }); }
+    if (res === 'timeout') { log('error', 'request timed out', { path: c.req.path }); return c.text('timeout', 503); }
+  });
+
+  // cheap liveness/health probe: no heavy DB work
+  app.get('/healthz', (c) => c.json(healthReport(db, { photoQueue: photoQueueSize(), mail: mailStatus(db, mailCfg), scanRunning: runningItems() })));
 
   const counts = (itemId: number) => {
     const rows = db.prepare(`SELECT status, removed_at IS NOT NULL AS gone, out_of_scope AS oos, COUNT(*) c FROM offer_items WHERE item_id=? GROUP BY 1,2,3`).all(itemId) as any[];

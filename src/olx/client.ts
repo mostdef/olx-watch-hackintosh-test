@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { CACHE_DIR } from '../db.ts';
 
 // Honest identification: OLX answers an `olx-watch/x.y` UA with 200 for public listing HTML (verified),
@@ -59,7 +60,7 @@ export class OlxClient {
   async getHtml(url: string, opts: { useCache?: boolean } = {}): Promise<{ html: string; cached: boolean }> {
     const cp = this.cachePath(url);
     if (opts.useCache !== false && this.ttl > 0 && existsSync(cp) && Date.now() - statSync(cp).mtimeMs < this.ttl) {
-      return { html: readFileSync(cp, 'utf8'), cached: true };
+      return { html: await readFile(cp, 'utf8'), cached: true };
     }
     await this.throttle();
     this.requests++;

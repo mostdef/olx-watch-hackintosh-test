@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS items (
   exclude_terms TEXT,
   max_pages INTEGER NOT NULL DEFAULT 4,
   enabled INTEGER NOT NULL DEFAULT 1,
+  muted INTEGER NOT NULL DEFAULT 0,
+  baseline_at TEXT,
   created_at TEXT NOT NULL,
   last_run_at TEXT
 );
@@ -78,6 +80,23 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
   removed INTEGER NOT NULL DEFAULT 0,
   message TEXT
 );
+CREATE TABLE IF NOT EXISTS mail_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('digest','alert','test')),
+  item_id INTEGER,                 -- alerts only
+  day TEXT,                        -- digests only: local date this digest belongs to (one per day)
+  created_at TEXT NOT NULL,
+  since TEXT, until TEXT,          -- cursor window covered by this mail
+  offer_count INTEGER NOT NULL DEFAULT 0,
+  subject TEXT, html TEXT, text TEXT,
+  status TEXT NOT NULL,            -- pending | retry | sent | failed | skipped
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_retry_at TEXT,
+  sent_at TEXT,
+  resend_id TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mail_kind ON mail_log(kind, item_id, id);
 CREATE INDEX IF NOT EXISTS idx_runs_item ON scrape_runs(item_id, started_at);
 `;
 
@@ -107,6 +126,7 @@ export function tx<T>(db: DB, fn: () => T): T {
 
 function migrate(db: DB) {
   const cols = (db.prepare('PRAGMA table_info(items)').all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes('muted')) db.exec('ALTER TABLE items ADD COLUMN muted INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('baseline_at')) {
     // opening snapshot = the item's first successful scan; backfill from run history
     db.exec('ALTER TABLE items ADD COLUMN baseline_at TEXT');

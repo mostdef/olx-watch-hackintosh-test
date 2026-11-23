@@ -57,7 +57,21 @@ automatically by the scheduler (~15 s after start); photos download in a backgro
 
 **First full scan:** just keep the server running (it scans all unscanned items by itself), or press **Scan all now**, or `npm run scrape` (all items, waits for photos).
 
-## Machine-readable endpoints (no emails are sent by the app)
+## Email (Resend): daily digest + new-offer alerts
+Mail is **off until configured**. Steps:
+1. In Resend: create an API key (Sending access) and, for real delivery, verify a sending domain. Without a domain you can only use the test
+   sender `onboarding@resend.dev`, which delivers only to your own Resend account email.
+2. Edit `.env` (gitignored; copy of `.env.example`): fill `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_TO` (comma-separate several). Optional: `BASE_URL`, `DIGEST_TIME` (default 08:00),
+   `DIGEST_TZ` (Europe/Warsaw), `DIGEST_SEND_EMPTY=1`, `ALERTS_ENABLED=0`, `ALERT_THROTTLE_MIN` (60).
+3. `npm run mail:test` sends one test email; `npm run mail:preview [sinceISO]` writes `data/digest-preview.html` without sending.
+4. Restart the server (`launchctl kickstart -k gui/$(id -u)/local.olx-watch`).
+
+- **Daily digest**: once per local day at/after `DIGEST_TIME`, covering everything since the previous digest (new offers, price changes, gone offers, pending counts, grouped per item). Skipped entirely when nothing happened (or a short "nothing new" if `DIGEST_SEND_EMPTY=1`). If the Mac was asleep at 08:00 it is sent on wake-up the same day.
+- **New-offer alerts**: after each scan, **one** batched email per item that has new *pending* offers (photo, title, price, link to the offer page). Never for rejected offers or the opening snapshot. Max one alert per item per `ALERT_THROTTLE_MIN`; offers held back by the throttle go out with the next alert. Mute an item via **Edit search → Mute new-offer email alerts**; `ALERTS_ENABLED=0` mutes all. Muted/disabled periods are not back-filled when re-enabled.
+- **Reliability**: every mail is recorded in the `mail_log` table (window covered, status, attempts, Resend id). Restarts never double-send (one digest per day key; alerts use a window cursor; Resend idempotency key per mail). Transient failures (network, 429, 5xx) retry after 1, 5, 30, 120 min (5 attempts); auth/validation errors fail at once and their offers are re-included in the next mail. The status bar shows `✉ digest sent 3 h ago`, `✉ retrying`, or `✉ last alert FAILED`.
+- The API key and recipient addresses are never logged, shown in the UI or stored in error text (they are redacted).
+
+## Machine-readable endpoints
 Same port, local/tailnet only. `since` is ISO 8601 (default: last 24 h). Rejected offers are never reported; opening-snapshot offers are not "new".
 - `GET /api/digest?since=…[&item=ID]` — per item: `new_offers`, `price_changes` (old → new, %), `removed`, `pending_review`; plus `totals`. Each offer has `url` (OLX), `app_url`, `photo_url` (local, served by the app), `photo_remote_url` (OLX CDN).
 - `GET /api/new?since=…` — flat list of new offers with `item_name`.

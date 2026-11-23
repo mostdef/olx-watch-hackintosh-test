@@ -13,6 +13,9 @@ export interface ItemRow {
 
 export interface RunSummary { itemId: number; status: 'ok' | 'partial' | 'blocked' | 'error'; pages: number; found: number; newOffers: number; priceChanges: number; removed: number; message: string | null }
 
+/** Hooks so other modules (mail) can react to a finished scan without the scraper knowing about them. */
+export const scanHooks: { afterScan?: (itemId: number, summary: RunSummary) => void | Promise<unknown> } = {};
+
 const running = new Set<number>();
 export const isRunning = (id: number) => running.has(id);
 
@@ -65,6 +68,9 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
     running.delete(itemId);
     db.prepare('UPDATE scrape_runs SET finished_at=?, status=?, pages=?, found=?, new_offers=?, price_changes=?, removed=?, message=? WHERE id=?')
       .run(nowIso(), sum.status, sum.pages, sum.found, sum.newOffers, sum.priceChanges, sum.removed, sum.message, runId);
+  }
+  if (sum.status === 'ok' || sum.status === 'partial') {
+    try { await scanHooks.afterScan?.(itemId, sum); } catch { /* alerts must never break a scan */ }
   }
   return sum;
 }

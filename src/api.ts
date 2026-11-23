@@ -9,6 +9,8 @@ import { buildSearchUrl } from './olx/search.ts';
 import { OlxClient } from './olx/client.ts';
 import { scrapeItem, scrapeAll, isRunning } from './scraper.ts';
 import { schedulerState } from './scheduler.ts';
+import { getMailConfig, type MailConfig } from './mail/config.ts';
+import { mailStatus } from './mail/service.ts';
 import { buildDigest, parseSince, renderDigestHtml } from './core/digest.ts';
 
 const RANGES: Record<string, number | null> = { '24h': 864e5, '7d': 7 * 864e5, '30d': 30 * 864e5, '90d': 90 * 864e5, '1y': 365 * 864e5, all: null };
@@ -17,9 +19,9 @@ const sinceFor = (r: string | undefined) => {
   return span == null ? null : Date.now() - span;
 };
 
-const ITEM_FIELDS = ['name', 'query', 'category_path', 'search_url', 'price_min', 'price_max', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled'] as const;
+const ITEM_FIELDS = ['name', 'query', 'category_path', 'search_url', 'price_min', 'price_max', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted'] as const;
 const clean = (k: string, v: any) => {
-  if (k === 'enabled') return v ? 1 : 0;
+  if (k === 'enabled' || k === 'muted') return v ? 1 : 0;
   if (k === 'max_pages') return Math.max(1, Math.min(10, Number(v) || 4));
   if (k === 'price_min' || k === 'price_max') return v === '' || v == null ? null : Number(v);
   if (typeof v === 'string') return v.trim() === '' ? null : v.trim();
@@ -34,7 +36,7 @@ const offerRow = (r: any) => ({
   photos_local: undefined, photos_remote: undefined,
 });
 
-export function createApp(db: DB, client: OlxClient) {
+export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMailConfig()) {
   const app = new Hono();
 
   const counts = (itemId: number) => {
@@ -72,7 +74,7 @@ export function createApp(db: DB, client: OlxClient) {
       drops: changes.filter((x) => x.delta < 0).length,
       rises: changes.filter((x) => x.delta > 0).length,
     };
-    return c.json({ range, items, changes, stats, scheduler: schedulerState(db) });
+    return c.json({ range, items, changes, stats, scheduler: { ...schedulerState(db), mail: mailStatus(db, mailCfg) } });
   });
 
   // --- machine-readable endpoints (the app itself never sends anything) ---
@@ -93,7 +95,7 @@ export function createApp(db: DB, client: OlxClient) {
     } catch (e) { return c.json({ error: (e as Error).message }, 400); }
   });
 
-  app.get('/api/status', (c) => c.json(schedulerState(db)));
+  app.get('/api/status', (c) => c.json({ ...schedulerState(db), mail: mailStatus(db, mailCfg) }));
 
   app.post('/api/items', async (c) => {
     const b = await c.req.json();

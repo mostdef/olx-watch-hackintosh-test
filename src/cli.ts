@@ -1,3 +1,5 @@
+import { loadDotEnv, getMailConfig } from './mail/config.ts';
+loadDotEnv();
 import { openDb } from './db.ts';
 import { seedItems } from './seed.ts';
 import { OlxClient } from './olx/client.ts';
@@ -19,4 +21,20 @@ else if (cmd === 'scrape') {
 } else if (cmd === 'demo') {
   const { buildDemo } = await import('./demo.ts');
   buildDemo(db);
-} else console.log('usage: cli.ts seed | scrape [itemId] | demo');
+} else if (cmd === 'mail-test') {
+  const cfg = getMailConfig();
+  if (!cfg.configured) { console.error('Mail is not configured: fill RESEND_API_KEY, MAIL_FROM and MAIL_TO in .env (see .env.example).'); process.exit(1); }
+  const { sendTestMail } = await import('./mail/service.ts');
+  const r = await sendTestMail(db, { cfg });
+  if (r.result === 'sent') console.log('Test email sent (Resend id ' + r.resend_id + ').');
+  else { console.error('Test email failed:', r.error ?? r.result); process.exit(1); }
+} else if (cmd === 'mail-preview') {
+  const { buildDigest, parseSince, renderDigestHtml } = await import('./core/digest.ts');
+  const { writeFileSync, mkdirSync } = await import('node:fs');
+  const { DATA_DIR } = await import('./db.ts');
+  const d = buildDigest(db, parseSince(arg));
+  mkdirSync(DATA_DIR, { recursive: true });
+  const out = `${DATA_DIR}/digest-preview.html`;
+  writeFileSync(out, renderDigestHtml(d, { hideEmpty: true, heading: 'Daily digest' }));
+  console.log(`Wrote ${out} (${d.totals.new_offers} new, ${d.totals.price_changes} price changes, ${d.totals.removed} gone since ${d.since}). Nothing was sent.`);
+} else console.log('usage: cli.ts seed | scrape [itemId] | demo | mail-test | mail-preview [sinceISO]');

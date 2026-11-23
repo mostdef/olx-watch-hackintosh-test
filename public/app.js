@@ -38,9 +38,16 @@ async function refreshShell(overview) {
   const st = overview?.scheduler ?? await api('/status');
   const anyRun = overview?.items?.some((i) => i.running) || st.running;
   const dot = st.blocked ? 'bad' : anyRun ? 'run' : '';
-  $('#status').innerHTML = `<span class="dotlive ${dot}"></span><span>${anyRun ? 'Scraping…' : st.last_ok_at ? 'Last scan ' + ago(st.last_ok_at) : 'No scan yet'}${st.photos_pending ? ` · ${st.photos_pending} photo sets downloading` : ''}${st.schedule ? ` · auto every ${st.interval_hours}h` : ' · auto-scan off'}</span>`;
+  $('#status').innerHTML = `<span class="dotlive ${dot}"></span><span>${anyRun ? 'Scraping…' : st.last_ok_at ? 'Last scan ' + ago(st.last_ok_at) : 'No scan yet'}${st.photos_pending ? ` · ${st.photos_pending} photo sets downloading` : ''}${st.schedule ? ` · auto every ${st.interval_hours}h` : ' · auto-scan off'}${mailBit(st.mail)}</span>`;
   $('#banner').innerHTML = st.blocked ? `<div class="warn"><b>OLX appears to be blocking automated access</b> (${esc(st.blocked.message || 'HTTP 403/429')}) since ${ago(st.blocked.started_at)}. Scraping is paused for a few hours to stay polite; data collected so far is intact.</div>` : '';
   return anyRun;
+}
+function mailBit(m) {
+  if (!m) return '';
+  if (!m.configured) return ' · ✉ off';
+  if (m.retrying) return ` · <span style="color:var(--amber)" title="${esc(m.last?.error || '')}">✉ retrying (${m.retrying})</span>`;
+  if (m.last?.status === 'failed') return ` · <span style="color:var(--red)" title="${esc(m.last.error || '')}">✉ last ${m.last.kind} FAILED</span>`;
+  return m.last_sent ? ` · ✉ ${m.last_sent.kind} sent ${ago(m.last_sent.sent_at)}` : ' · ✉ ready';
 }
 function setPending(n) { const p = $('#nav-pending'); p.hidden = !n; p.textContent = n; }
 
@@ -250,12 +257,13 @@ function itemDialog(it, done) {
     <label class="f"><span>Max price zł</span><input name="price_max" type="number" min="0" value="${v('price_max')}"></label>
     <label class="f full"><span>…or paste a full OLX search URL (overrides query & category)</span><input name="search_url" value="${v('search_url')}" placeholder="https://www.olx.pl/motoryzacja/motocykle-skutery/q-dominator/"></label>
     <label class="f full"><span>Extra URL params (optional)</span><input name="extra_params" value="${v('extra_params')}" placeholder="search[filter_enum_state][0]=used"></label>
-    <label class="f"><span><input type="checkbox" name="enabled" style="width:auto" ${it?.enabled === 0 ? '' : 'checked'}> Scan automatically</span></label>
+    <label class="f"><span><input type="checkbox" name="enabled" ${it?.enabled === 0 ? '' : 'checked'}> Scan automatically</span></label>
+    <label class="f"><span><input type="checkbox" name="muted" ${it?.muted ? 'checked' : ''}> Mute new-offer email alerts for this item</span></label>
   </div>
   <div class="row between"><div>${it ? '<button class="btn no sm" id="del" type="button">Delete item</button>' : ''}</div><div class="row"><button class="btn" value="x" formnovalidate>Cancel</button><button class="btn primary" id="save" type="button">${it ? 'Save' : 'Add & scan'}</button></div></div></form>`;
   dlg.showModal();
   $('#save').onclick = async () => {
-    const f = new FormData($('#fm')); const body = Object.fromEntries(f); body.enabled = f.get('enabled') ? 1 : 0;
+    const f = new FormData($('#fm')); const body = Object.fromEntries(f); body.enabled = f.get('enabled') ? 1 : 0; body.muted = f.get('muted') ? 1 : 0;
     if (!body.name?.trim()) return toast('Name required', true);
     try {
       if (it) { await api('/items/' + it.id, { method: 'PATCH', body }); dlg.close(); toast('Saved — applies from next scan'); done?.(); }

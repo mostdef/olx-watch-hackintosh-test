@@ -20,8 +20,7 @@ export function parseSince(v: string | undefined | null): string {
   return new Date(t).toISOString();
 }
 
-function offerRows(db: DB, sql: string, ...args: any[]): DigestOffer[] {
-  const base = BASE_URL();
+function offerRows(base: string, db: DB, sql: string, ...args: any[]): DigestOffer[] {
   return (db.prepare(sql).all(...args) as any[]).map((r) => {
     const local: string[] = JSON.parse(r.photos_local || '[]'), remote: string[] = JSON.parse(r.photos_remote || '[]');
     return {
@@ -33,19 +32,20 @@ function offerRows(db: DB, sql: string, ...args: any[]): DigestOffer[] {
 }
 
 /** Everything that happened since `since`, per tracked item. Rejected offers are never reported. */
-export function buildDigest(db: DB, sinceIso: string, onlyItem?: number): Digest {
-  const base = BASE_URL();
+export function buildDigest(db: DB, sinceIso: string, onlyItem?: number, untilIso?: string, baseUrl?: string): Digest {
+  const until = untilIso ?? '9999';
+  const base = (baseUrl ?? BASE_URL()).replace(/\/+$/, '');
   const items = (db.prepare('SELECT id, name FROM items WHERE (? IS NULL OR id=?) ORDER BY id').all(onlyItem ?? null, onlyItem ?? null) as any[]).map((it): DigestItem => {
     const cols = `o.id,o.title,o.price,o.currency,o.location,o.url,o.photos_local,o.photos_remote,oi.status,oi.first_seen`;
     // new = first seen by this item after `since`, excluding the opening snapshot (baseline) pass
-    const new_offers = offerRows(db, `SELECT ${cols} FROM offer_items oi JOIN offers o ON o.id=oi.offer_id JOIN items i ON i.id=oi.item_id
-       WHERE oi.item_id=? AND oi.first_seen > ? AND oi.status!='rejected' AND (i.baseline_at IS NULL OR oi.first_seen > i.baseline_at) ORDER BY oi.first_seen DESC`, it.id, sinceIso);
-    const removed = offerRows(db, `SELECT ${cols} FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.removed_at > ? AND oi.status!='rejected' ORDER BY oi.removed_at DESC`, it.id, sinceIso);
+    const new_offers = offerRows(base, db, `SELECT ${cols} FROM offer_items oi JOIN offers o ON o.id=oi.offer_id JOIN items i ON i.id=oi.item_id
+       WHERE oi.item_id=? AND oi.first_seen > ? AND oi.first_seen <= ? AND oi.status!='rejected' AND (i.baseline_at IS NULL OR oi.first_seen > i.baseline_at) ORDER BY oi.first_seen DESC`, it.id, sinceIso, until);
+    const removed = offerRows(base, db, `SELECT ${cols} FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.removed_at > ? AND oi.removed_at <= ? AND oi.status!='rejected' ORDER BY oi.removed_at DESC`, it.id, sinceIso, until);
     const ch = db.prepare(`
       WITH seq AS (SELECT offer_id, observed_at, price, LAG(price) OVER (PARTITION BY offer_id ORDER BY observed_at) AS prev FROM price_history)
       SELECT s.offer_id, o.title, o.url, oi.status, s.observed_at AS at, s.prev AS "from", s.price AS "to"
       FROM seq s JOIN offers o ON o.id=s.offer_id JOIN offer_items oi ON oi.offer_id=s.offer_id AND oi.item_id=?
-      WHERE oi.status!='rejected' AND s.prev IS NOT NULL AND s.price IS NOT NULL AND s.price!=s.prev AND s.observed_at > ? ORDER BY s.observed_at DESC`).all(it.id, sinceIso) as any[];
+      WHERE oi.status!='rejected' AND s.prev IS NOT NULL AND s.price IS NOT NULL AND s.price!=s.prev AND s.observed_at > ? AND s.observed_at <= ? ORDER BY s.observed_at DESC`).all(it.id, sinceIso, until) as any[];
     const pending = (db.prepare(`SELECT COUNT(*) c FROM offer_items WHERE item_id=? AND status='pending' AND removed_at IS NULL`).get(it.id) as any).c;
     return {
       id: it.id, name: it.name, app_url: `${base}/#/item/${it.id}`, pending_review: pending, new_offers, removed,
@@ -63,7 +63,7 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '
 const zl = (v: number | null) => (v == null ? '—' : `${Math.round(v).toLocaleString('pl-PL')} zł`);
 
 /** Email-safe HTML (tables, inline styles, no scripts/external CSS). Photos use OLX CDN URLs so they render outside the tailnet. */
-export function renderDigestHtml(d: Digest, opts: { hideEmpty?: boolean } = {}): string {
+export function renderDigestHtml(d: Digest, opts: { hideEmpty?: boolean; heading?: string } = {}): string {
   const T = d.totals;
   const th = 'font:600 11px Arial,sans-serif;color:#667;text-transform:uppercase;letter-spacing:.06em;padding:14px 0 6px';
   const link = 'color:#0a7ea4;text-decoration:none';
@@ -85,7 +85,7 @@ export function renderDigestHtml(d: Digest, opts: { hideEmpty?: boolean } = {}):
 <body style="margin:0;background:#f3f5f8"><table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#f3f5f8"><tr><td align="center" style="padding:20px 10px">
 <table width="600" cellpadding="0" cellspacing="0" role="presentation" style="max-width:600px;width:100%;background:#fff;border-radius:10px;padding:22px 24px">
 <tr><td style="font:bold 22px Arial,sans-serif;color:#111">olx·watch</td></tr>
-<tr><td style="font:13px Arial,sans-serif;color:#667;padding:4px 0 10px">Since ${esc(d.since.replace('T', ' ').slice(0, 16))} UTC · <b>${T.new_offers}</b> new · <b>${T.price_changes}</b> price changes · <b>${T.removed}</b> gone · <a href="${esc(d.base_url + '/#/inbox')}" style="${link}"><b>${T.pending_review}</b> pending review</a></td></tr>
+<tr><td style="font:13px Arial,sans-serif;color:#667;padding:4px 0 10px">${opts.heading ? esc(opts.heading) + ' · ' : ''}Since ${esc(d.since.replace('T', ' ').slice(0, 16))} UTC · <b>${T.new_offers}</b> new · <b>${T.price_changes}</b> price changes · <b>${T.removed}</b> gone · <a href="${esc(d.base_url + '/#/inbox')}" style="${link}"><b>${T.pending_review}</b> pending review</a></td></tr>
 ${sections || '<tr><td style="font:14px Arial,sans-serif;color:#667;padding:20px 0">Nothing new.</td></tr>'}
 <tr><td style="font:11px Arial,sans-serif;color:#99a;padding-top:18px;border-top:1px solid #dde">Generated ${esc(d.generated_at)} · <a href="${esc(d.base_url)}" style="${link}">open dashboard</a>. Luxury watches: verify authenticity before buying.</td></tr>
 </table></td></tr></table></body></html>`;

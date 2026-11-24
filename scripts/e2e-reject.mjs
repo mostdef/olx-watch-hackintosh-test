@@ -376,7 +376,7 @@ await step('Dashboard tile: a stationary hold in Edit order mode does not open a
 // ---- item opened from its Dashboard tile: price high to low by default, never over an owner-chosen sort ----
 await step('Dashboard tile -> item page opens sorted by price high to low (fresh item); owner-chosen sort wins; other entry points keep the usual default', async () => {
   const cands = (await api('/overview?range=30d')).items.filter((i) => i.counts.pending > 1).sort((a, b) => b.counts.pending - a.counts.pending); if (cands.length < 2) return 'skip (needs 2 items with pending offers)';
-  const [X, Y] = cands; const prices = () => ev(`[...document.querySelectorAll('.offer .pr')].map(e=>parseFloat(e.innerText.replace(/\\s/g,'').replace(',','.'))).filter(n=>!isNaN(n))`);
+  const [X, Y] = cands; const prices = () => ev(`[...document.querySelectorAll('.offer .pr')].map(e=>parseFloat(e.textContent.replace(/\\s/g,'').replace(',','.'))).filter(n=>!isNaN(n))`);
   const desc = (a) => a.length >= 2 && a.every((v, i) => i === 0 || v <= a[i - 1]), asc = (a) => a.length >= 2 && a.every((v, i) => i === 0 || v >= a[i - 1]);
   const stored = (id) => ev(`Object.keys(localStorage).filter(k=>k.startsWith('olxw.sort.item.${id}.'))`);
   await goto('#/'); await ev(`for (const id of [${X.id}, ${Y.id}]) for (const t of ['pending','approved','rejected','removed','scope']) localStorage.removeItem('olxw.sort.item.' + id + '.' + t); sessionStorage.clear(); 1`); await goto('#/'); await sleep(1200);
@@ -385,7 +385,7 @@ await step('Dashboard tile -> item page opens sorted by price high to low (fresh
   // the default lives for the whole visit: other tabs of the same item (bigger lists) show it too
   const big = (await api('/overview?range=30d')).items.sort((a, b) => b.counts.active_approved - a.counts.active_approved)[0]; await ev(`for (const t of ['approved']) localStorage.removeItem('olxw.sort.item.${big.id}.' + t); sessionStorage.clear(); 1`); await goto('#/'); await sleep(1200);
   await tap(`#cards [data-id="${big.id}"] a.t`); await sleep(1500); await ev(`location.hash = '#/item/${big.id}/approved'; 1`); await sleep(1800);
-  const lb = await ev(`document.getElementById('sort-b')?.innerText`), pb = await prices(); console.log('   dbg', JSON.stringify(await ev(`[...document.querySelectorAll('.offer .pr')].slice(0,6).map(e=>e.innerText)`)));
+  const lb = await ev(`document.getElementById('sort-b')?.innerText`), pb = await prices();
   // owner-chosen sort (stored) beats the tile default, from the tile as well
   await ev(`localStorage.setItem('olxw.sort.item.${Y.id}.pending', 'price_asc'); 1`); await goto('#/'); await sleep(1200); await tap(`#cards [data-id="${Y.id}"] a.t`); await sleep(1800);
   const l2 = await ev(`document.getElementById('sort-b')?.innerText`), p2 = await prices();

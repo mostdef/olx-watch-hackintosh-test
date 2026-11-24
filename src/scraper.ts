@@ -1,3 +1,4 @@
+import { scopeAttrCtx } from './core/attrscope.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { DB, PHOTO_DIR, nowIso } from './db.ts';
 import { ensureThumb, isImageBuffer } from './photos.ts';
@@ -9,7 +10,7 @@ import { bump } from './core/version.ts';
 
 export interface ItemRow {
   id: number; name: string; query: string; category_path: string | null; search_url: string | null;
-  price_min: number | null; price_max: number | null; extra_params: string | null;
+  price_min: number | null; price_max: number | null; extra_params: string | null; attr_filters?: string | null; attr_unknown_ok?: number | null; generation?: string | null;
   location: string | null; radius_km: number | null; year_min: number | null; year_max: number | null; year_unknown_ok: number; condition: 'new' | 'used' | null; category_id: number | null; scope_changed_at: string | null;
   require_terms: string | null; exclude_terms: string | null; max_pages: number; enabled: number;
 }
@@ -60,7 +61,7 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
       sum.status = e instanceof BlockedError ? 'blocked' : 'partial';
       sum.message = `Stopped after ${sum.pages} page(s): ${(e as Error).message}`;
     }
-    const offers = [...collected.values()].filter((o) => !scopeReason({ require: item.require_terms, exclude: item.exclude_terms, condition: item.condition, price_min: item.price_min, price_max: item.price_max, year_min: item.year_min, year_max: item.year_max, year_unknown_ok: item.year_unknown_ok }, o));
+    const offers = [...collected.values()].filter((o) => !scopeReason({ require: item.require_terms, exclude: item.exclude_terms, condition: item.condition, price_min: item.price_min, price_max: item.price_max, year_min: item.year_min, year_max: item.year_max, year_unknown_ok: item.year_unknown_ok, ...scopeAttrCtx(item) }, o));
     sum.found = offers.length;
     const at = startedAt; // one timestamp per pass so removal detection is exact
     await yieldLoop();

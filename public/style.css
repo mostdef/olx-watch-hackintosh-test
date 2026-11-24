@@ -280,3 +280,6 @@ body.ord-dragging { -webkit-user-select: none; user-select: none; cursor: grabbi
 button.tag.moved { font: inherit; font-size: inherit; cursor: pointer; background: rgba(167,139,250,.10); min-height: 28px; display: inline-flex; align-items: center; gap: 4px; }
 button.tag.moved:active { background: rgba(167,139,250,.25); }
 .mrow.origin { border-color: rgba(167,139,250,.45); background: rgba(167,139,250,.07); }
+
+/* wizard: OLX attribute chips (make/model/...) */
+.attr { margin: 8px 0 12px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.02); } .attr .chips { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; } .attr .chip { min-height: 38px; } .attr-q { width: 100%; margin-top: 8px; }

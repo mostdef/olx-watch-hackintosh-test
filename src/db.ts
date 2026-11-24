@@ -202,6 +202,7 @@ function migrate(db: DB) {
   const lcols = (db.prepare('PRAGMA table_info(offer_items)').all() as { name: string }[]).map((c) => c.name);
   if (!lcols.includes('moved_from')) db.exec('ALTER TABLE offer_items ADD COLUMN moved_from INTEGER');
   if (!lcols.includes('out_of_scope')) db.exec('ALTER TABLE offer_items ADD COLUMN out_of_scope INTEGER NOT NULL DEFAULT 0');
+  for (const [c, t] of [['attr_filters', 'TEXT'], ['attr_unknown_ok', 'INTEGER NOT NULL DEFAULT 0'], ['generation', 'TEXT']] as const) if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
   if (!cols.includes('sort_order')) db.exec('ALTER TABLE items ADD COLUMN sort_order INTEGER');
   if (!cols.includes('muted')) db.exec('ALTER TABLE items ADD COLUMN muted INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('baseline_at')) {

@@ -71,3 +71,9 @@ export class CategoryIndex {
     return { category: null, rest: segments };
   }
 }
+
+/** Category name for an id without any network: memory, cache file or the bundled snapshot ("Land Rover" for 1219). */
+export function categoryNameSync(id: number | null | undefined): string {
+  if (!id) return '';
+  try { const l = memo?.list ?? (existsSync(CACHE_FILE) ? (JSON.parse(readFileSync(CACHE_FILE, 'utf8')) as CategoryTree).list : bundled()); return l.find((c) => c.id === id)?.name ?? bundled().find((c) => c.id === id)?.name ?? ''; } catch { return ''; }
+}

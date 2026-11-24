@@ -1,3 +1,4 @@
+import { scopeAttrCtx } from './attrscope.ts';
 import { tx, type DB } from '../db.ts';
 import { bump } from './version.ts';
 import { hooks } from './hooks.ts';
@@ -96,12 +97,12 @@ export function setDecision(db: DB, itemId: number, offerId: string, status: Dec
  *  Server-side changes (query, category, location) are resolved by the next complete scan. Nothing is deleted. */
 export function flagOutOfScope(db: DB, itemId: number, at = new Date().toISOString(), scopeReason?: (cfg: any, o: any) => string | null): number {
   bump();
-  const item = db.prepare('SELECT require_terms, exclude_terms, price_min, price_max, condition, year_min, year_max, year_unknown_ok FROM items WHERE id=?').get(itemId) as any;
+  const item = db.prepare('SELECT require_terms, exclude_terms, price_min, price_max, condition, year_min, year_max, year_unknown_ok, attr_filters, attr_unknown_ok, category_id FROM items WHERE id=?').get(itemId) as any;
   db.prepare('UPDATE items SET scope_changed_at=? WHERE id=?').run(at, itemId);
   if (!scopeReason) return 0;
   const rows = db.prepare(`SELECT o.id, o.title, o.description, o.price, o.params, o.year FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.removed_at IS NULL AND oi.out_of_scope=0`).all(itemId) as any[];
   const flag = db.prepare('UPDATE offer_items SET out_of_scope=1 WHERE item_id=? AND offer_id=?');
   let n = 0;
-  for (const r of rows) if (scopeReason({ require: item.require_terms, exclude: item.exclude_terms, price_min: item.price_min, price_max: item.price_max, condition: item.condition, year_min: item.year_min, year_max: item.year_max, year_unknown_ok: item.year_unknown_ok }, { title: r.title, description: r.description, price: r.price, year: r.year, params: JSON.parse(r.params || '{}') })) { flag.run(itemId, r.id); n++; }
+  for (const r of rows) if (scopeReason({ require: item.require_terms, exclude: item.exclude_terms, price_min: item.price_min, price_max: item.price_max, condition: item.condition, year_min: item.year_min, year_max: item.year_max, year_unknown_ok: item.year_unknown_ok, ...scopeAttrCtx(item) }, { title: r.title, description: r.description, price: r.price, year: r.year, params: JSON.parse(r.params || '{}') })) { flag.run(itemId, r.id); n++; }
   return n;
 }

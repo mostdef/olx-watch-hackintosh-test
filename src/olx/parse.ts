@@ -1,3 +1,4 @@
+import { ATTR_KEYS } from './attributes.ts';
 // Parses an OLX.PL search results page. OLX server-renders the listing as JSON in
 // `window.__PRERENDERED_STATE__`, which carries everything we need (price, photos,
 // full description, location, seller type) without opening each offer page.
@@ -68,6 +69,8 @@ export function mapAd(ad: any): ParsedOffer {
   const loc = ad.location ?? {};
   const params: Record<string, string> = {};
   for (const p of ad.params ?? []) if (p?.name && p.value != null) params[p.name] = String(p.value);
+  // OLX's own machine-readable value of the filterable enum attributes (model=discovery, mark=honda ...), kept as "@key" so offers can be checked against attribute filters locally
+  for (const p of ad.params ?? []) if (p?.key && p.normalizedValue != null && p.key in ATTR_KEYS && p.type === 'select') params['@' + p.key] = String(p.normalizedValue);
   const sellerType = typeof ad.isBusiness === 'boolean' ? (ad.isBusiness ? 'business' : 'private') : null;
   const description = htmlToText(String(ad.description ?? ''));
   const yr = parseYear({ params, title: String(ad.title ?? ''), description });

@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const PORT = 4817, BASE = `http://localhost:${PORT}`, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dev = makeDevData('olxw-e2e-'); const tmp = dev.dir;
+// the make/model options of Land Rover (OLX data captured from a live page): no OLX request during the gates
+{ const { mkdirSync, copyFileSync } = await import('node:fs'); mkdirSync(`${tmp}/attrs`, { recursive: true }); copyFileSync('test/fixtures/attrs_1219.json', `${tmp}/attrs/1219.json`); }
 // Production may have almost no pending offers left; the suite needs a pool to decide on. Re-open some rejected ones in the THROW-AWAY copy only.
 execFileSync('sqlite3', [dev.db, `UPDATE offer_items SET status='pending', decided_at=NULL WHERE rowid IN (SELECT rowid FROM offer_items WHERE status='rejected' AND removed_at IS NULL AND out_of_scope=0 AND item_id=5 ORDER BY rowid DESC LIMIT 40)`]);
 for (const [it, n] of [[4, 16], [3, 16], [1, 12]]) execFileSync('sqlite3', [dev.db, `UPDATE offer_items SET status='pending', decided_at=NULL WHERE rowid IN (SELECT rowid FROM offer_items WHERE status='rejected' AND removed_at IS NULL AND out_of_scope=0 AND item_id=${it} ORDER BY rowid DESC LIMIT ${n})`]);
@@ -335,6 +337,21 @@ await step('Moved chip: "move elsewhere" still lists the other items and the cou
   const rows = await ev(`document.querySelectorAll('#sheet .mrow:not(.origin)').length`), dupOrigin = await ev(`[...document.querySelectorAll('#sheet .mrow:not(.origin) .mn')].some(e=>e.innerText.trim()===${JSON.stringify(m.fromName)})`);
   await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`); const cc = await api('/counts-check');
   return rows >= 1 && !dupOrigin && cc.consistent ? `${rows} other targets, origin not repeated, counts consistent` : `FAIL rows=${rows} dupOrigin=${dupOrigin} consistent=${cc.consistent}`; });
+
+// ---- wizard: OLX make/model attributes (cascading: make = category, then model, then local generation preset) ----
+await step('Wizard: Land Rover item shows OLX models, a model + generation chip sets the filters, saving stores them and flags non-matching offers out of scope (nothing deleted)', async () => {
+  const lr = (await api('/overview?range=30d')).items.find((i) => /discovery/i.test(i.name)); if (!lr) return 'skip (no Discovery item in this copy)';
+  await goto(`#/item/${lr.id}/edit`); await sleep(2000);
+  const chipsN = await ev(`document.querySelectorAll('#w-attrs [data-attr-pick="model"]').length`), label = await ev(`document.querySelector('#w-attrs [data-attr="model"] b')?.innerText`);
+  const noSport = await ev(`[...document.querySelectorAll('#w-attrs [data-attr-pick="model"]')].some(c=>/Discovery Sport/.test(c.innerText))`);
+  await tap('#w-attrs [data-attr-pick="model"][data-v="discovery"]'); await sleep(400);
+  const gens = await ev(`document.querySelectorAll('#w-attrs [data-gen]').length`); await tap('#w-attrs [data-gen="3"]'); await sleep(500);
+  const yr = await ev(`document.getElementById('w-ymin').value + '-' + document.getElementById('w-ymax').value`), picked = await ev(`document.querySelector('#w-attrs [data-gen].on')?.innerText`);
+  await tap('#w-save'); await sleep(2500);
+  const it = (await api(`/items/${lr.id}`)).item; const af = JSON.parse(it.attr_filters || 'null');
+  const counts = await api('/counts-check');
+  return chipsN >= 8 && label === 'Model' && noSport && gens === 5 && yr === '2009-2016' && /LR4/.test(picked) && af?.model?.[0] === 'discovery' && it.generation && it.year_min === 2009 && it.year_max === 2016 && counts.consistent
+    ? `${chipsN} OLX model chips, generation preset ${picked.trim()} -> years ${yr}, stored ${it.attr_filters}, counts consistent` : `FAIL chips=${chipsN} label=${label} sport=${noSport} gens=${gens} yr=${yr} picked=${picked} stored=${it.attr_filters} gen=${it.generation} ${it.year_min}-${it.year_max} cc=${counts.consistent}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

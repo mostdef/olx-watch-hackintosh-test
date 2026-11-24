@@ -21,7 +21,7 @@ function chipsFor(path = '') {
   if (p.startsWith('muzyka')) return [CHIP.strings, CHIP.acc, CHIP.broken, CHIP.want];
   return [CHIP.parts, CHIP.acc, CHIP.broken, CHIP.want];
 }
-const FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted', 'extra_params', 'search_url'];
+const FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'generation', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted', 'extra_params', 'search_url'];
 const fold = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l');
 const tokens = (s) => (s || '').split(/[,|]/).map((x) => x.trim()).filter(Boolean);
 
@@ -34,7 +34,8 @@ export async function viewWizard(ctx, itemId) {
   for (const l of kids.values()) l.sort((a, b) => b.count - a.count);
   const crumb = (id) => { const o = []; let c = byId.get(id); while (c) { o.unshift(c); c = byId.get(c.parentId); } return o; };
   const it = existing?.item;
-  const f = it ? Object.fromEntries(FIELDS.map((k) => [k, it[k] ?? null])) : { name: '', query: '', category_id: null, category_path: null, location: '', radius_km: null, condition: null, price_min: null, price_max: null, year_min: null, year_max: null, year_unknown_ok: 1, require_terms: '', exclude_terms: '', max_pages: 4, enabled: 1, muted: 0, extra_params: null, search_url: null };
+  const f = it ? Object.fromEntries(FIELDS.map((k) => [k, it[k] ?? null])) : { name: '', query: '', category_id: null, category_path: null, location: '', radius_km: null, condition: null, price_min: null, price_max: null, year_min: null, year_max: null, year_unknown_ok: 1, attr_filters: {}, attr_unknown_ok: 0, generation: null, require_terms: '', exclude_terms: '', max_pages: 4, enabled: 1, muted: 0, extra_params: null, search_url: null };
+  try { f.attr_filters = typeof f.attr_filters === 'string' ? JSON.parse(f.attr_filters) : f.attr_filters || {}; } catch { f.attr_filters = {}; }
   if (it && !f.category_id && f.category_path) f.category_id = byPath.get(f.category_path)?.id ?? null;
   let step = itemId ? 3 : 1, queryTouched = !!it, browse = f.category_id ? (byId.get(f.category_id)?.parentId ?? 0) : 0, catQ = '';
   let preview = null, previewKey = '', previewBusy = false, saving = false;
@@ -43,6 +44,46 @@ export async function viewWizard(ctx, itemId) {
   const key = () => JSON.stringify(FIELDS.filter((k) => !['name', 'enabled', 'muted', 'max_pages'].includes(k)).map((k) => f[k]));
   const yearCap = () => { const p = f.category_path || ''; return (tree.caps?.year_prefixes || []).some((x) => p === x || p.startsWith(x + '/')); };
   const clearYearIfUnsupported = () => { if (!yearCap()) { f.year_min = null; f.year_max = null; } };
+  /* OLX's own attributes of the chosen category (model, brand, body, fuel ...): the make of a car IS the category; the rest comes from OLX per category */
+  let attrs = null, attrsFor = null, attrsBusy = false; const attrQ = {};
+  const clearAttrs = () => { f.attr_filters = {}; f.attr_unknown_ok = 0; f.generation = null; attrs = null; attrsFor = null; };
+  const chosen = (k) => f.attr_filters[k] || [];
+  const loadAttrs = async () => {
+    if (!f.category_id || attrsFor === f.category_id || attrsBusy) return; attrsBusy = true; const id = f.category_id; drawAttrs();
+    try { attrs = await api(`/categories/${id}/attributes`); } catch { attrs = { attrs: [], generations: {}, source: 'none' }; }
+    attrsFor = id; attrsBusy = false; if (step === 3) drawAttrs();
+  };
+  const attrHtml = () => {
+    if (!f.category_id) return '<div class="muted" style="font-size:12.5px">Pick a category in step 2 to see OLX’s make / model options.</div>';
+    if (attrsBusy || !attrs) return '<div class="skeleton" style="height:64px"></div><div class="muted" style="font-size:12px">Loading OLX’s options for this category…</div>';
+    if (!attrs.attrs.length) return `<div class="muted" style="font-size:12.5px">OLX has no make/model-style filters in <b>${esc(crumb(f.category_id).at(-1)?.name || 'this category')}</b>${attrs.source === 'none' ? ' (or they could not be loaded right now)' : ''}. Use the search words and the exclude list.</div>`;
+    const make = crumb(f.category_id).at(-1)?.name || '';
+    let h = `<div class="muted" style="font-size:12px;margin-bottom:6px">From OLX’s own data for <b>${esc(make)}</b>${attrs.fetched_at ? ' · ' + new Date(attrs.fetched_at).toLocaleDateString('pl-PL') : ''}. The make of a car is the category (step 2).</div>`;
+    for (const a of attrs.attrs) {
+      const sel = chosen(a.key), q = (attrQ[a.key] || '').toLowerCase(), more = a.values.length > 12;
+      const shown = a.values.filter((v) => !sel.includes(v.value) && (!q || fold(v.label).includes(fold(q)))).slice(0, more ? 24 : 40);
+      h += `<div class="attr" data-attr="${a.key}"><div class="row between"><b>${esc(a.olx_label || a.label)}</b>${sel.length ? `<button type="button" class="btn sm" data-attr-clear="${a.key}">Clear</button>` : '<span class="muted" style="font-size:12px">any</span>'}</div>
+        ${more ? `<input type="search" class="attr-q" data-attr-q="${a.key}" value="${esc(attrQ[a.key] || '')}" placeholder="Search ${esc((a.olx_label || a.label).toLowerCase())}…" autocomplete="off">` : ''}
+        <div class="chips">${a.values.filter((v) => sel.includes(v.value)).map((v) => `<button type="button" class="chip tog on" data-attr-pick="${a.key}" data-v="${esc(v.value)}">✓ ${esc(v.label)}</button>`).join('')}${shown.map((v) => `<button type="button" class="chip tog" data-attr-pick="${a.key}" data-v="${esc(v.value)}">${esc(v.label)}</button>`).join('')}${more && shown.length === 24 ? '<span class="muted" style="font-size:12px">type to search…</span>' : ''}</div></div>`;
+    }
+    const m = chosen('model'); const gens = m.length === 1 ? attrs.generations?.[m[0]] : null;
+    if (gens?.length && yearCap()) h += `<div class="attr"><div class="row between"><b>Generation</b>${f.generation ? '<button type="button" class="btn sm" data-gen-clear>Clear</button>' : ''}</div><div class="muted" style="font-size:12px;margin:2px 0 6px">OLX has no generation filter: this sets the year range (shown below in “Year of production”).</div><div class="chips">${gens.map((g, i) => `<button type="button" class="chip tog ${f.generation === g.label ? 'on' : ''}" data-gen="${i}">${f.generation === g.label ? '✓ ' : ''}${esc(g.label)}</button>`).join('')}</div></div>`;
+    if (Object.keys(f.attr_filters).length) h += `<label class="chk" style="margin-top:8px"><input type="checkbox" id="w-aunk" ${f.attr_unknown_ok ? 'checked' : ''}> Also include offers where OLX has no value for these</label><small class="muted">Off (default): OLX filters on its side, so you only get offers that state it (fast, exact). On: the whole category is scanned and filtered here (slower on big categories; works best with a narrow category).</small>`;
+    return h;
+  };
+  const drawAttrs = () => { const e = app.querySelector('#w-attrs'); if (e) e.innerHTML = attrHtml(); };
+  const wireAttrs = () => {
+    const e = app.querySelector('#w-attrs'); if (!e) return;
+    e.onclick = (ev) => {
+      const pick = ev.target.closest('[data-attr-pick]'), clr = ev.target.closest('[data-attr-clear]'), gen = ev.target.closest('[data-gen]'), gclr = ev.target.closest('[data-gen-clear]');
+      if (pick) { const k = pick.dataset.attrPick, v = pick.dataset.v, cur = chosen(k); f.attr_filters[k] = cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v].slice(0, 12); if (!f.attr_filters[k].length) delete f.attr_filters[k]; if (k === 'model') f.generation = null; drawAttrs(); }
+      else if (clr) { delete f.attr_filters[clr.dataset.attrClear]; if (clr.dataset.attrClear === 'model') f.generation = null; drawAttrs(); }
+      else if (gen) { const m = chosen('model')[0], g = attrs.generations[m][+gen.dataset.gen]; f.generation = g.label; f.year_min = g.year_min; f.year_max = g.year_max; render(); }
+      else if (gclr) { f.generation = null; f.year_min = null; f.year_max = null; render(); }
+    };
+    e.oninput = (ev) => { const q = ev.target.closest('[data-attr-q]'); if (!q) return; attrQ[q.dataset.attrQ] = q.value; const pos = q.selectionStart; drawAttrs(); const n = app.querySelector(`[data-attr-q="${q.dataset.attrQ}"]`); n?.focus(); n?.setSelectionRange(pos, pos); };
+    e.onchange = (ev) => { if (ev.target.id === 'w-aunk') f.attr_unknown_ok = ev.target.checked ? 1 : 0; };
+  };
   const catLabel = () => (f.category_id ? crumb(f.category_id).map((c) => c.name).join(' › ') : f.category_path || 'All of OLX');
 
   const stepper = () => `<ol class="steps">${STEPS.map((s, i) => `<li><button type="button" class="${i + 1 === step ? 'on' : ''}" data-step="${i + 1}"><span>${i + 1}</span>${s}</button></li>`).join('')}</ol>`;
@@ -79,6 +120,7 @@ export async function viewWizard(ctx, itemId) {
     <div class="form">
       <label class="f"><span>Min price (zł)</span><input id="w-pmin" type="number" inputmode="numeric" min="0" value="${f.price_min ?? ''}"></label>
       <label class="f"><span>Max price (zł)</span><input id="w-pmax" type="number" inputmode="numeric" min="0" value="${f.price_max ?? ''}"></label>
+      <div class="f full" id="w-attrs-wrap"><span style="display:block;margin-bottom:4px;font-weight:600">Make · model · more (from OLX)</span><div id="w-attrs">${attrHtml()}</div></div>
       ${yearCap() ? `<label class="f"><span>Year of production · from</span><input id="w-ymin" type="number" inputmode="numeric" min="1900" max="2100" value="${f.year_min ?? ''}" placeholder="e.g. 1992"></label>
       <label class="f"><span>Year of production · to</span><input id="w-ymax" type="number" inputmode="numeric" min="1900" max="2100" value="${f.year_max ?? ''}" placeholder="e.g. 2008"></label>
       <div class="f full" style="margin-top:-6px"><label class="chk"><input type="checkbox" id="w-yunk" ${f.year_unknown_ok === 0 ? '' : 'checked'}> Include offers with unknown year</label><small>Year comes from OLX’s “Rok produkcji”, else the title (1996, 96r., ’96). Unknown ones show a “year ?” chip. Either bound is optional.</small></div>` : ''}
@@ -104,6 +146,7 @@ export async function viewWizard(ctx, itemId) {
     h += `<div class="sumline"><div><span class="big">${p.no_listing ? 0 : p.total.toLocaleString('pl-PL')}</span> <span class="muted">results on OLX</span></div>
         <div class="muted">Page 1: ${p.fetched} fetched → <b style="color:var(--mint)">${p.kept} kept</b>${p.dropped ? `, <b style="color:var(--amber)">${p.dropped} dropped</b> by your filters` : ''}</div></div>`;
     if (yearCap() && (f.year_min != null || f.year_max != null) && p.year_unknown) h += `<div class="muted" style="font-size:12.5px">${p.year_unknown} kept offer${p.year_unknown > 1 ? 's' : ''} ha${p.year_unknown > 1 ? 've' : 's'} no detectable year — ${f.year_unknown_ok === 0 ? 'these are dropped' : 'kept and marked “year ?”'}.</div>`;
+    if (Object.keys(f.attr_filters).length) h += `<div class="muted" style="font-size:12.5px">${p.attr_server_side ? 'Attribute filters are applied by OLX itself.' : 'Attribute filters are applied here (offers without a value are kept).'}${p.attr_unknown ? ` ${p.attr_unknown} kept offer${p.attr_unknown > 1 ? 's have' : ' has'} no value for them.` : ''}</div>`;
     if (zero) h += '<div class="warnbox">⚠ OLX shows no results for this search (check the category, city spelling or filters). You can still save it — it will start collecting if offers appear.</div>';
     else if (p.kept === 0) h += '<div class="warnbox">⚠ Your filters drop everything on page 1. Loosen “must contain” / “exclude” before saving.</div>';
     h += `<div class="pv">${p.results.map((o) => `<a class="pvc" href="${esc(o.url)}" target="_blank" rel="noopener"><span class="im">${o.photo ? `<img src="${esc(o.photo)}" width="480" height="360" loading="lazy" decoding="async" alt="">` : ''}</span><span class="t">${esc(o.title)}</span><span class="pr">${o.price != null ? money(o.price, o.currency) : '—'}</span><span class="muted lc">${o.year ? `<b class="yr">${o.year}</b> · ` : (yearCap() ? '<b class="yr unk">year ?</b> · ' : '')}${esc(o.location || '')}</span></a>`).join('') || (zero ? '' : '<div class="muted">Nothing to show.</div>')}</div>`;
@@ -152,7 +195,7 @@ export async function viewWizard(ctx, itemId) {
         try {
           const r = await api('/parse-url', { method: 'POST', body: { url: $('#w-url').value } });
           const p = r.fields; f.query = p.query || f.query; if (!f.name.trim()) f.name = p.query; queryTouched = true;
-          Object.assign(f, { category_id: p.category_id, category_path: p.category_path, location: p.location || '', radius_km: p.radius_km, condition: p.condition, price_min: p.price_min, price_max: p.price_max, year_min: p.year_min, year_max: p.year_max, extra_params: p.extra_params });
+          Object.assign(f, { category_id: p.category_id, category_path: p.category_path, location: p.location || '', radius_km: p.radius_km, condition: p.condition, price_min: p.price_min, price_max: p.price_max, year_min: p.year_min, year_max: p.year_max, attr_filters: p.attr_filters || {}, extra_params: p.extra_params }); attrs = null; attrsFor = null;
           browse = f.category_id ? byId.get(f.category_id)?.parentId ?? 0 : 0;
           toast('Filled from link' + (r.category.length ? ' · ' + r.category.join(' › ') : '')); render();
         } catch (e) { toast(e.message, true); }
@@ -163,16 +206,17 @@ export async function viewWizard(ctx, itemId) {
       const q = $('#w-catq'); q.oninput = (e) => { catQ = e.target.value; const pos = e.target.selectionStart; render(); const n = $('#w-catq'); n.focus(); n.setSelectionRange(pos, pos); };
       app.querySelector('.catlist').onclick = (e) => {
         const pick = e.target.closest('[data-cat-pick]'), open = e.target.closest('[data-cat-open]');
-        if (pick) { const c = byId.get(+pick.dataset.catPick); f.category_id = c.id; f.category_path = c.path; clearYearIfUnsupported(); render(); }
-        else if (open) { const id = +open.dataset.catOpen; if (kids.get(id)?.length) { browse = id; catQ = ''; render(); } else { const c = byId.get(id); f.category_id = c.id; f.category_path = c.path; clearYearIfUnsupported(); render(); } }
+        if (pick) { const c = byId.get(+pick.dataset.catPick); f.category_id = c.id; f.category_path = c.path; clearYearIfUnsupported(); clearAttrs(); render(); }
+        else if (open) { const id = +open.dataset.catOpen; if (kids.get(id)?.length) { browse = id; catQ = ''; render(); } else { const c = byId.get(id); f.category_id = c.id; f.category_path = c.path; clearYearIfUnsupported(); clearAttrs(); render(); } }
       };
       app.querySelectorAll('[data-cat-go]').forEach((b) => b.onclick = () => { browse = +b.dataset.catGo; render(); });
-      on('[data-cat-clear]', 'click', () => { f.category_id = null; f.category_path = null; clearYearIfUnsupported(); render(); });
+      on('[data-cat-clear]', 'click', () => { f.category_id = null; f.category_path = null; clearYearIfUnsupported(); clearAttrs(); render(); });
     }
     if (step === 3) {
       const num = (v) => (v === '' ? null : Number(v));
       on('#w-pmin', 'input', (e) => f.price_min = num(e.target.value)); on('#w-pmax', 'input', (e) => f.price_max = num(e.target.value));
-      on('#w-ymin', 'input', (e) => f.year_min = num(e.target.value)); on('#w-ymax', 'input', (e) => f.year_max = num(e.target.value));
+      on('#w-ymin', 'input', (e) => { f.year_min = num(e.target.value); f.generation = null; }); on('#w-ymax', 'input', (e) => { f.year_max = num(e.target.value); f.generation = null; });
+      wireAttrs(); loadAttrs();
       on('#w-yunk', 'change', (e) => f.year_unknown_ok = e.target.checked ? 1 : 0);
       on('#w-req', 'input', (e) => f.require_terms = e.target.value);
       on('#w-exc', 'input', (e) => { f.exclude_terms = e.target.value; $('#w-chips').innerHTML = chipHtml(); });

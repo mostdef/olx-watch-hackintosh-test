@@ -14,10 +14,13 @@ export interface SearchConfig {
   year_min?: number | null; // production year range (categories with the OLX year filter only)
   year_max?: number | null;
   year_unknown_ok?: number | boolean | null; // keep offers whose year can't be determined (default yes)
+  attr_filters?: AttrFilters | string | null; // OLX enum attributes (model, brand, body, fuel ...): search[filter_enum_<key>][n]=value
+  attr_unknown_ok?: number | boolean | null; // 1 = also keep offers whose attribute OLX does not state (scan without the server-side filter, filter locally)
   extra_params?: string | null; // raw query string appended, e.g. "search[filter_enum_xyz][0]=a"
 }
 
 import { supportsYear } from './capabilities.ts';
+import { attrParams, attrFromParams, attrReason, cleanAttrFilters, type AttrFilters, type AttrValue } from './attributes.ts';
 const ORIGIN = 'https://www.olx.pl';
 
 export function slugify(q: string): string {
@@ -29,7 +32,7 @@ export function slugify(q: string): string {
 
 /** Build the URL of result page `page` (0-based) for an item's search. Newest first, so a page cap keeps the freshest offers.
  *  `withCondition` additionally emits OLX's state filter (for display / pasting into OLX; not used when scraping). */
-export function buildSearchUrl(cfg: SearchConfig, page = 0, opts: { withCondition?: boolean; withYear?: boolean } = {}): string {
+export function buildSearchUrl(cfg: SearchConfig, page = 0, opts: { withCondition?: boolean; withYear?: boolean; withAttr?: boolean } = {}): string {
   let u: URL;
   if (cfg.search_url && cfg.search_url.trim()) {
     u = new URL(cfg.search_url.trim(), ORIGIN);
@@ -53,6 +56,8 @@ export function buildSearchUrl(cfg: SearchConfig, page = 0, opts: { withConditio
     if (cfg.year_min != null) sp.set('search[filter_float_year:from]', String(cfg.year_min));
     if (cfg.year_max != null) sp.set('search[filter_float_year:to]', String(cfg.year_max));
   }
+  // attribute filters go to OLX unless the owner wants offers without the attribute too (then they are applied locally); `withAttr` shows them in the 'open on OLX' URL
+  if (opts.withAttr || !(cfg.attr_unknown_ok === 1 || cfg.attr_unknown_ok === true)) for (const [k, v] of attrParams(typeof cfg.attr_filters === 'string' ? cleanAttrFilters(cfg.attr_filters) : cfg.attr_filters)) sp.set(k, v);
   if (opts.withCondition && cfg.condition) sp.set('search[filter_enum_state][0]', cfg.condition);
   if (cfg.extra_params) {
     for (const [k, v] of new URLSearchParams(cfg.extra_params.replace(/^\?/, ''))) sp.set(k, v);
@@ -65,7 +70,7 @@ export function buildSearchUrl(cfg: SearchConfig, page = 0, opts: { withConditio
 
 export interface ParsedSearch {
   query: string; category_path: string | null; category_id: number | null; location: string | null; radius_km: number | null;
-  condition: 'new' | 'used' | null; price_min: number | null; price_max: number | null; year_min: number | null; year_max: number | null; extra_params: string | null;
+  condition: 'new' | 'used' | null; price_min: number | null; price_max: number | null; year_min: number | null; year_max: number | null; attr_filters: AttrFilters | null; extra_params: string | null;
 }
 
 /** Inverse of buildSearchUrl for a pasted OLX search URL. `resolve` maps path segments to a known category prefix. */
@@ -91,12 +96,13 @@ export function parseSearchUrl(raw: string, resolve: (segments: string[]) => { p
   for (const [k, v] of sp) {
     if (['q', 'page', 'search[order]', 'search[dist]', 'search[filter_float_price:from]', 'search[filter_float_price:to]', 'search[filter_enum_state][0]', 'search[filter_float_year:from]', 'search[filter_float_year:to]'].includes(k)) continue;
     if (k.startsWith('utm_') || k === 'reason' || k === 'view') continue;
+    if (/^search\[filter_enum_(model|mark|brand|car_body|petrol|transmission|drive)\]\[\d+\]$/.test(k)) continue;   // structured attributes: stored as attr_filters
     extra.set(k, v);
   }
   return {
     query: query.trim(), category_path: path, category_id: id, location: rest.length ? rest[0] : null, radius_km: num('search[dist]'),
     condition: st === 'new' || st === 'used' ? st : null, price_min: num('search[filter_float_price:from]'), price_max: num('search[filter_float_price:to]'), year_min: num('search[filter_float_year:from]'), year_max: num('search[filter_float_year:to]'),
-    extra_params: extra.toString() ? decodeURIComponent(extra.toString()) : null,
+    attr_filters: attrFromParams(sp as any), extra_params: extra.toString() ? decodeURIComponent(extra.toString()) : null,
   };
 }
 
@@ -121,11 +127,21 @@ export function matchesFilter(f: TextFilter, title: string, description = ''): b
   return true;
 }
 
-export interface ScopeConfig extends TextFilter { condition?: 'new' | 'used' | null; price_min?: number | null; price_max?: number | null; year_min?: number | null; year_max?: number | null; year_unknown_ok?: number | boolean | null }
+export interface ScopeConfig extends TextFilter { attrs?: AttrFilters | string | null; attr_unknown_ok?: number | boolean | null; attr_values?: Record<string, AttrValue[]>; make?: string; condition?: 'new' | 'used' | null; price_min?: number | null; price_max?: number | null; year_min?: number | null; year_max?: number | null; year_unknown_ok?: number | boolean | null }
 const condOf = (v: string | undefined) => (!v ? null : /now/i.test(v) ? 'new' : /u[żz]ywan/i.test(v) ? 'used' : null);
 
 /** Why an offer falls outside an item's scope, or null if it is in scope. Used when scanning, previewing and re-evaluating after edits. */
 export function scopeReason(c: ScopeConfig, o: { title: string; description?: string; price: number | null; year?: number | null; params?: Record<string, string> }): string | null {
+  return scopeReasonEx(c, o).reason;
+}
+/** Same, plus where the attribute value came from (attr = OLX's own, title = read from the title) and which attributes were unknown but allowed. */
+export function scopeReasonEx(c: ScopeConfig, o: { title: string; description?: string; price: number | null; year?: number | null; params?: Record<string, string> }): { reason: string | null; attr_source: 'attr' | 'title' | null; attr_unknown: string[] } {
+  const reason = scopeReason0(c, o); if (reason) return { reason, attr_source: null, attr_unknown: [] };
+  const own: Record<string, string> = {}; for (const [k, v] of Object.entries(o.params ?? {})) if (k.startsWith('@')) own[k.slice(1)] = v;
+  const a = attrReason(typeof c.attrs === 'string' ? cleanAttrFilters(c.attrs) : c.attrs, c.attr_unknown_ok === 1 || c.attr_unknown_ok === true, { title: o.title, own, values: c.attr_values, make: c.make });
+  return { reason: a.reason, attr_source: a.source, attr_unknown: a.unknown };
+}
+function scopeReason0(c: ScopeConfig, o: { title: string; description?: string; price: number | null; year?: number | null; params?: Record<string, string> }): string | null {
   const hay = norm(o.title + ' ' + (o.description ?? '')), title = norm(o.title);
   for (const g of groups(c.require)) if (!g.some((t) => hay.includes(t))) return `missing “${g[0]}”`;
   for (const g of groups(c.exclude)) { const hit = g.find((t) => title.includes(t)); if (hit) return `excluded “${hit}”`; }

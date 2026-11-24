@@ -137,5 +137,5 @@ test('api: year fields validated, ignored outside year-capable categories, previ
   assert.ok(pv.open_url.includes('search[filter_float_year:from]=2000') && !pv.url.includes('filter_float_year'), 'displayed URL has the range; scan URL (unknown kept) does not');
   const pv2 = await (await post('/api/preview', { query: 'honda nx650', category_path: 'motoryzacja/motocykle-skutery', year_min: 2000, year_unknown_ok: 0 })).json() as any;
   assert.ok(pv2.url.includes('search[filter_float_year:from]=2000'));
-  const cats = await (await app.request('/api/categories')).json() as any; assert.deepEqual(cats.caps.year_prefixes, ['motoryzacja/motocykle-skutery']);
+  const cats = await (await app.request('/api/categories')).json() as any; assert.deepEqual(cats.caps.year_prefixes, ['motoryzacja/motocykle-skutery', 'motoryzacja/samochody']);   // cars verified live (landrover/discovery 270 -> 83 for 2009-2016)
 });

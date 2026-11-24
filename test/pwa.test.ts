@@ -219,12 +219,12 @@ test('diag: payload endpoint returns incompressible bytes of the requested size 
   const app = apiApp(setup());
   for (const kb of [5, 50, 200]) { const r = await app.request(`/api/diag/payload?kb=${kb}`); assert.equal((await r.arrayBuffer()).byteLength, kb * 1024); assert.equal(r.headers.get('cache-control'), 'no-store'); }
   assert.equal((await (await app.request('/api/diag/payload?kb=999999')).arrayBuffer()).byteLength, 2048 * 1024);
-  const page = await (await app.request('/diag.html')).text(); assert.ok(page.includes('/api/diag/payload?kb=1024') && page.includes('stalled'));
+  const page = await (await app.request('/diag.html')).text(); assert.ok(page.includes('/api/diag/payload?kb=') && page.includes('stalled') && page.includes('/api/netlog') && page.includes('Mobile data') === false && page.includes('mobile data'));
 });
 
-test('index.html is tiny and self-sufficient (readable if every other request stalls) and has a 6 s load fallback', async () => {
+test('index.html is tiny and self-sufficient (readable if every other request stalls) and has a staged load fallback (progress at 5 s, one automatic fresh retry, error only after 30 s)', async () => {
   const res = await apiApp(setup()).request('/', { headers: { 'accept-encoding': 'br' } });
   const raw = brotliDecompressSync(Buffer.from(await res.arrayBuffer())).toString();
-  assert.ok(raw.length < 6000, `index.html raw ${raw.length} B`);
-  assert.ok(raw.includes('window.__olxw') && raw.includes('did not finish loading') && raw.includes('/diag.html') && raw.includes('<noscript>'));
+  assert.ok(raw.length < 7000, `index.html raw ${raw.length} B`);
+  assert.ok(raw.includes('window.__olxw') && raw.includes('did not finish loading') && raw.includes('Still loading') && raw.includes('/diag.html') && raw.includes('<noscript>'));
 });

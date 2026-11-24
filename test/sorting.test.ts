@@ -101,3 +101,12 @@ test('client sort model: options, labels, per-scope persistence with memory fall
   const broken = sortStore({ getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); }, removeItem: () => { throw new Error('denied'); } });
   broken.set('x', 'drop'); assert.equal(broken.get('x'), 'drop', 'private mode: memory fallback'); broken.reset('x'); assert.equal(broken.get('x'), null);
 });
+
+test('entry point default: Dashboard tile visit = price high to low only when nothing is stored; stored choice wins everywhere', async () => {
+  // @ts-ignore plain browser module
+  const { entrySort } = await import('../public/sorts.js');
+  assert.equal(entrySort(null, 5, 5), 'price_desc', 'fresh item opened from its Dashboard tile');
+  assert.equal(entrySort('old', 5, 5), 'old', 'an owner-chosen sort wins even from the tile');
+  assert.equal(entrySort('price_desc', 5, 5), 'price_desc'); assert.equal(entrySort('price_asc', 5, 5), 'price_asc');
+  assert.equal(entrySort(null, null, 5), 'new', 'jump menu / Open list / search / back-forward: the usual default'); assert.equal(entrySort(null, 6, 5), 'new', 'a tile visit of ANOTHER item does not leak'); assert.equal(entrySort(null, '5', 5), 'price_desc');
+});

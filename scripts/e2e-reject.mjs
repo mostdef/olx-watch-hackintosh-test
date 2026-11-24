@@ -373,6 +373,29 @@ await step('Dashboard tile: a stationary hold in Edit order mode does not open a
   await tap('#ord-edit'); await sleep(300); const back = await ev(`document.getElementById('ord-edit').textContent`), editOff = await ev(`!document.getElementById('cards').classList.contains('ord-edit')`);
   await tap(`#cards [data-id="${X.id}"] a.t`); await sleep(900); const hash = await ev('location.hash');
   return lab === 'Done' && liftedNow && !stuck && back === 'Edit order' && editOff && /^#\/item\//.test(hash) ? 'Done visible, handle lifts at once, release without moving leaves no drag state, Done exits, tile opens again' : `FAIL lab=${lab} liftedNow=${liftedNow} stuck=${stuck} back=${back} editOff=${editOff} hash=${hash}`; });
+// ---- item opened from its Dashboard tile: price high to low by default, never over an owner-chosen sort ----
+await step('Dashboard tile -> item page opens sorted by price high to low (fresh item); owner-chosen sort wins; other entry points keep the usual default', async () => {
+  const cands = (await api('/overview?range=30d')).items.filter((i) => i.counts.pending > 1).sort((a, b) => b.counts.pending - a.counts.pending); if (cands.length < 2) return 'skip (needs 2 items with pending offers)';
+  const [X, Y] = cands; const prices = () => ev(`[...document.querySelectorAll('.offer .pr')].map(e=>parseFloat(e.innerText.replace(/\\s/g,'').replace(',','.'))).filter(n=>!isNaN(n))`);
+  const desc = (a) => a.length >= 2 && a.every((v, i) => i === 0 || v <= a[i - 1]), asc = (a) => a.length >= 2 && a.every((v, i) => i === 0 || v >= a[i - 1]);
+  const stored = (id) => ev(`Object.keys(localStorage).filter(k=>k.startsWith('olxw.sort.item.${id}.'))`);
+  await goto('#/'); await ev(`for (const id of [${X.id}, ${Y.id}]) for (const t of ['pending','approved','rejected','removed','scope']) localStorage.removeItem('olxw.sort.item.' + id + '.' + t); sessionStorage.clear(); 1`); await goto('#/'); await sleep(1200);
+  await tap(`#cards [data-id="${X.id}"] a.t`); await sleep(1800);
+  const l1 = await ev(`document.getElementById('sort-b')?.innerText`), p1 = await prices(), st1 = await stored(X.id);
+  // the default lives for the whole visit: other tabs of the same item (bigger lists) show it too
+  const big = (await api('/overview?range=30d')).items.sort((a, b) => b.counts.active_approved - a.counts.active_approved)[0]; await ev(`for (const t of ['approved']) localStorage.removeItem('olxw.sort.item.${big.id}.' + t); sessionStorage.clear(); 1`); await goto('#/'); await sleep(1200);
+  await tap(`#cards [data-id="${big.id}"] a.t`); await sleep(1500); await ev(`location.hash = '#/item/${big.id}/approved'; 1`); await sleep(1800);
+  const lb = await ev(`document.getElementById('sort-b')?.innerText`), pb = await prices(); console.log('   dbg', JSON.stringify(await ev(`[...document.querySelectorAll('.offer .pr')].slice(0,6).map(e=>e.innerText)`)));
+  // owner-chosen sort (stored) beats the tile default, from the tile as well
+  await ev(`localStorage.setItem('olxw.sort.item.${Y.id}.pending', 'price_asc'); 1`); await goto('#/'); await sleep(1200); await tap(`#cards [data-id="${Y.id}"] a.t`); await sleep(1800);
+  const l2 = await ev(`document.getElementById('sort-b')?.innerText`), p2 = await prices();
+  // other entry points: jump to the item (hash change, like the jump menu / Open list / back-forward) without tapping its tile -> usual default (Newest)
+  await ev(`localStorage.removeItem('olxw.sort.item.${Y.id}.pending'); sessionStorage.clear(); location.hash = '#/item/${X.id}/pending'; 1`); await goto('#/'); await ev(`location.hash = '#/item/${X.id}/pending'; 1`); await sleep(1800);
+  const l3 = await ev(`document.getElementById('sort-b')?.innerText`);
+  // picking a sort explicitly persists and wins afterwards, tile or not
+  await tap('#sort-b'); await sleep(500); await tap('#sheet [data-k=price_desc]'); await sleep(1000); const st4 = await stored(X.id);
+  await goto('#/'); await sleep(1200); await tap(`#cards [data-id="${X.id}"] a.t`); await sleep(1800); const l4 = await ev(`document.getElementById('sort-b')?.innerText`);
+  return /Price ↓/.test(lb) && desc(pb) && pb.length >= 8 && /Price ↓/.test(l1) && desc(p1) && st1.length === 0 && /Price ↑/.test(l2) && asc(p2) && /Newest/.test(l3) && st4.length === 1 && /Price ↓/.test(l4) ? `tile default "${l1.trim()}" (${p1.length} cards descending, nothing stored); same visit, approved tab: ${pb.length} cards descending; stored sort won: "${l2.trim()}"; other entry: "${l3.trim()}"; explicit pick persisted (${st4}); tile again: "${l4.trim()}"` : `FAIL approved=${lb} ${pb.length} ${desc(pb)} p1=${JSON.stringify(p1.slice(0, 8))} p2=${JSON.stringify(p2.slice(0, 8))} l1=${l1} desc=${desc(p1)} stored1=${st1} l2=${l2} asc=${asc(p2)} l3=${l3} st4=${st4} l4=${l4}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

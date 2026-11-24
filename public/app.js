@@ -2,7 +2,7 @@ import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
 import { suggestListName, categoryOf } from './suggest.js';
 import { makeSortable } from './drag.js';
-import { sortsFor, sortShort, sortStore, normalizeSort, DEFAULT_SORT } from './sorts.js';
+import { entrySort, sortsFor, sortShort, sortStore, normalizeSort, DEFAULT_SORT } from './sorts.js';
 import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
 const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
 const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
@@ -157,6 +157,11 @@ function toast(msg, err, action, link) {
   $('#toasts').append(t); setTimeout(() => t.remove(), action || link ? 9000 : 4500);
 }
 const sorts = sortStore();
+/** Entry point rule: opening an item from its Dashboard tile defaults to "Price: high to low" for that visit, but ONLY where the owner has no stored sort for that item+tab
+ *  (a stored choice always wins, from every entry point). The default is never written to storage; it lives for the visit (sessionStorage, so a reload keeps it). */
+const DASH_KEY = 'olxw.dashdef';
+const dashVisit = { get: () => { try { return sessionStorage.getItem(DASH_KEY); } catch { return null; } }, set: (id) => { try { sessionStorage.setItem(DASH_KEY, String(id)); } catch { /* optional */ } }, clear: () => { try { sessionStorage.removeItem(DASH_KEY); } catch { /* optional */ } } };
+const entrySortFor = (scope, itemId) => entrySort(sorts.get(scope), dashVisit.get(), itemId);
 /** Compact sort sheet shared by every list. onPick(key) / onReset(). `ctx` = { yearCap, itemOnly }. */
 function openSortSheet({ current, ctx, onPick, onReset, title = 'Sort by' }) {
   const opts = sortsFor(ctx);
@@ -385,7 +390,7 @@ async function viewDashboard() {
     sortable = makeSortable($('#cards'), { onReorder: (ids) => { queue.enqueue({ kind: 'order', ids }); o.order_custom = true; $('#ord-reset').hidden = false; }, topInset: () => Math.max(0, document.querySelector('header.top')?.getBoundingClientRect().bottom ?? 60), bottomInset: () => document.querySelector('.tabbar')?.offsetHeight ?? 70 });
     sortable.setEdit(ordEdit);
     const cardsEl = $('#cards');
-    cardsEl.addEventListener('click', (e) => { const b = e.target.closest('.ord-up, .ord-dn'); if (!b) return; const c = b.closest('[data-id]'); sortable.move(+c.dataset.id, b.classList.contains('ord-up') ? -1 : 1); b.focus?.(); });
+    cardsEl.addEventListener('click', (e) => { const tl = e.target.closest('a[href^="#/item/"]'); if (tl && !e.defaultPrevented && !cardsEl.classList.contains('ord-edit')) dashVisit.set(+tl.getAttribute('href').split('/')[2]); const b = e.target.closest('.ord-up, .ord-dn'); if (!b) return; const c = b.closest('[data-id]'); sortable.move(+c.dataset.id, b.classList.contains('ord-up') ? -1 : 1); b.focus?.(); });
     cardsEl.addEventListener('keydown', (e) => { const h = e.target.closest('.ord-h'); if (!h || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return; e.preventDefault(); sortable.move(+h.closest('[data-id]').dataset.id, e.key === 'ArrowUp' ? -1 : 1); h.focus(); });
     $('#ord-edit').onclick = () => { ordEdit = !ordEdit; sortable.setEdit(ordEdit); $('#ord-edit').textContent = ordEdit ? 'Done' : 'Edit order'; $('#ord-edit').setAttribute('aria-pressed', String(ordEdit)); };
     $('#ord-reset').onclick = async () => { try { await queue.drained(8000).catch(() => {}); await api('/items/order/reset', { method: 'POST', body: {} }); toast('Order reset to the standard order'); load(); } catch (er) { toast(er.message, true); } };
@@ -415,7 +420,7 @@ async function viewItem(id, tab) {
   tab = tab || store.get('tab', 'pending');
   app.innerHTML = '<div class="skeleton" style="height:420px"></div>';
   let showLines = store.get('lines', '1') === '1', showAvg = true, showMin = true, shown = PAGE;
-  const sortScope = `item.${id}.${tab}`; let sortKey = normalizeSort(sorts.get(sortScope) ?? DEFAULT_SORT, { yearCap: true }), yearCap = true;
+  const sortScope = `item.${id}.${tab}`; let sortKey = normalizeSort(entrySortFor(sortScope, id), { yearCap: true }), yearCap = true;
   const load = async (fresh = false) => {
     const [d, offersRaw] = await Promise.all([api(`/items/${id}?range=${range}`, { fresh: !!fresh }), api(`/items/${id}/offers?view=${tab}&limit=200&sort=${sortKey}`, { fresh: !!fresh })]);
     yearCap = !!d.yearSupported; sortKey = normalizeSort(sortKey, { yearCap });
@@ -873,6 +878,7 @@ async function viewRoute() {
   cleanup(); const tRoute = performance.now(); const seq = ++routeSeq; const swap = swapWith; swapWith = null; if (!swap) { stalePill(null); delete app.dataset.reval; }
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b, c] = h.split('/');
+  if (!(a === 'item' && b === dashVisit.get())) dashVisit.clear();   // the Dashboard default only lives while this item's pages are open
   document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === 'settings' ? 'settings' : a === 'archive' ? 'archive' : a === '' || a === 'item' ? 'dash' : '')));
   const paint = async (opts) => { const ph = (phase = { used: new Map(), fresh: null, ...opts }); try { await runView(a, b, c); } finally { if (phase === ph) phase = null; } return ph; };
   let ph = null, offlineErr = null;

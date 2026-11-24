@@ -31,3 +31,7 @@ export function sortStore(storage) {
     reset(scope) { mem.delete(scope); try { st()?.removeItem(key(scope)); } catch { /* ignore */ } },
   };
 }
+
+/** Which sort does an item page open with? A stored (owner-chosen) sort always wins; otherwise a visit that started from the item's Dashboard tile defaults to price high to low;
+ *  otherwise the usual default. `visitId` = the item id the Dashboard tile marked for this visit (or null). */
+export function entrySort(stored, visitId, itemId, dflt = DEFAULT_SORT) { return stored ?? (visitId != null && String(visitId) === String(itemId) ? 'price_desc' : dflt); }

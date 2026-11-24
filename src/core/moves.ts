@@ -1,6 +1,7 @@
 // Re-parent an offer between tracked items. The offer row (photos, price history) is global and untouched; only the item link moves.
 // The source item gets a pin (offer_blocks) so its own search never re-creates the link; the target link follows the origin item's
 // search for "still listed?" detection and dedupes naturally (offers are keyed by OLX id).
+import { orderBy, customOrder } from './order.ts';
 import { tx, type DB } from '../db.ts';
 import { bump } from './version.ts';
 
@@ -66,7 +67,7 @@ export function undoMove(db: DB, moveId: number, at = new Date().toISOString()) 
 const toks = (s: string) => new Set(s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter((t) => t.length > 0));
 /** Other tracked items, likely siblings first (shared name words, same category), then the rest alphabetically. */
 export function moveTargets(db: DB, fromItem: number) {
-  const items = db.prepare('SELECT id, name, category_path FROM items ORDER BY name').all() as { id: number; name: string; category_path: string | null }[];
+  const items = db.prepare(`SELECT id, name, category_path FROM items ORDER BY ${orderBy(db, 'name')}`).all() as { id: number; name: string; category_path: string | null }[];
   const me = items.find((i) => i.id === fromItem); if (!me) return [];
   const mine = toks(me.name);
   const rows = items.filter((i) => i.id !== fromItem).map((i) => {
@@ -74,5 +75,6 @@ export function moveTargets(db: DB, fromItem: number) {
     const sameCat = !!me.category_path && !!i.category_path && me.category_path === i.category_path;
     return { id: i.id, name: i.name, shared, sameCat, sibling: shared >= 2 || (sameCat && shared >= 1), score: shared * 2 + (sameCat ? 1 : 0) };
   });
-  return rows.sort((a, b) => Number(b.sibling) - Number(a.sibling) || b.score - a.score || a.name.localeCompare(b.name));
+  const rank = new Map(items.map((i, n) => [i.id, n])); const custom = customOrder(db);   // custom order: after "siblings first" and score, the owner's order decides
+  return rows.sort((a, b) => Number(b.sibling) - Number(a.sibling) || b.score - a.score || (custom ? rank.get(a.id)! - rank.get(b.id)! : a.name.localeCompare(b.name)));
 }

@@ -27,6 +27,7 @@ import { archiveDir, archivedPhotos, archiveStats, enqueueArchive, runArchiveWor
 import { ARCHIVE_DIR, tx } from './db.ts';
 import { backupStatus } from './backup.ts';
 import { moveOffer, undoMove, moveTargets, MoveError } from './core/moves.ts';
+import { orderBy, customOrder, setItemOrder, resetItemOrder, OrderError } from './core/order.ts';
 import { getPushConfig, pushStatus, saveSubscription, removeSubscription, sendTestPush, validateSubscription, type PushDeps } from './push/service.ts';
 import { getMailConfig, type MailConfig } from './mail/config.ts';
 import { mailStatus } from './mail/service.ts';
@@ -126,7 +127,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const c = { req: { query: (k: string) => (k === 'range' ? rangeArg : undefined) } };
     const range = c.req.query('range') ?? '30d';
     const since = sinceFor(range);
-    const items = (db.prepare('SELECT * FROM items ORDER BY id').all() as any[]).map((it) => {
+    const items = (db.prepare(`SELECT * FROM items ORDER BY ${orderBy(db, 'id')}`).all() as any[]).map((it) => {
       const { series } = itemSeries(db, it.id, since);
       const withData = series.filter((p) => p.count > 0);
       const first = withData[0], last = withData[withData.length - 1];
@@ -145,7 +146,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       drops: changes.filter((x) => x.delta < 0).length,
       rises: changes.filter((x) => x.delta > 0).length,
     };
-    return JSON.stringify({ range, items, changes, stats, scheduler: { ...schedulerState(db), mail: mailStatus(db, mailCfg) } });
+    return JSON.stringify({ range, order_custom: customOrder(db), items, changes, stats, scheduler: { ...schedulerState(db), mail: mailStatus(db, mailCfg) } });
   };
 
   // --- machine-readable endpoints (the app itself never sends anything) ---
@@ -252,7 +253,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
 
   // light item list for jump menus (name + pending count)
-  app.get('/api/items-lite', (c) => c.json((db.prepare('SELECT id, name FROM items ORDER BY name').all() as any[]).map((i) => ({ ...i, pending: counts(i.id).pending }))));
+  app.get('/api/items-lite', (c) => c.json((db.prepare(`SELECT id, name FROM items ORDER BY ${orderBy(db, 'name')}`).all() as any[]).map((i) => ({ ...i, pending: counts(i.id).pending }))));
 
   // ---- move an offer to a sibling item (+ undo) ----
   app.get('/api/items/:id/move-targets', (c) => c.json(moveTargets(db, Number(c.req.param('id')))));
@@ -326,6 +327,12 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
 
   const queueScan = (id: number) => { scrapeItem(db, client, id).catch(() => {}); };
 
+  // owner-defined item order (Dashboard drag & drop): replace the whole order / go back to the standard order
+  app.post('/api/items/order', async (c) => {
+    const b = await c.req.json().catch(() => null);
+    try { return c.json({ ok: true, n: setItemOrder(db, b?.ids) }); } catch (e) { if (e instanceof OrderError) return c.json({ error: e.message }, e.status as 400); throw e; }
+  });
+  app.post('/api/items/order/reset', (c) => { resetItemOrder(db); return c.json({ ok: true }); });
   app.post('/api/items', async (c) => {
     const v = await validate(await c.req.json(), null, null);
     if (!('m' in v)) return c.json({ error: v.error }, v.status);
@@ -470,7 +477,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
   // light summary for the Inbox landing: one request, no lists
   app.get('/api/inbox', (c) => {
-    const rows = db.prepare(`SELECT i.id, i.name, COUNT(*) AS pending, MIN(oi.first_seen) AS oldest, MAX(oi.first_seen) AS newest FROM items i JOIN offer_items oi ON oi.item_id=i.id AND oi.status='pending' AND oi.out_of_scope=0 GROUP BY i.id ORDER BY pending DESC, i.name`).all() as any[];
+    const rows = db.prepare(`SELECT i.id, i.name, COUNT(*) AS pending, MIN(oi.first_seen) AS oldest, MAX(oi.first_seen) AS newest FROM items i JOIN offer_items oi ON oi.item_id=i.id AND oi.status='pending' AND oi.out_of_scope=0 GROUP BY i.id ORDER BY ${customOrder(db) ? orderBy(db, '', 'i.') : 'pending DESC, i.name'}`).all() as any[];
     const top = db.prepare(`SELECT o.id, o.photos_local, o.photos_remote, o.title FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.status='pending' AND oi.out_of_scope=0 ORDER BY oi.first_seen DESC LIMIT 3`);
     const cats = rows.map((r) => ({ ...r, stack: (top.all(r.id) as any[]).map((t) => { const l = JSON.parse(t.photos_local || '[]'); const rm = JSON.parse(t.photos_remote || '[]'); return { id: t.id, photo: l[0] ?? null, remote: l[0] ? null : rm[0] ?? null }; }) }));
     return c.json({ total: cats.reduce((a, x) => a + x.pending, 0), categories: cats });

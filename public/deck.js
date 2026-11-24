@@ -13,11 +13,11 @@ export const photoCount = (o) => Math.max(o.photos?.length ?? 0, o.remote_photos
 
 export async function viewDeck(ctx, which) {
   const { app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending, onLeave, store, ago, refreshBadge, sorts, openSortSheet } = ctx;
-  const itemId = which === 'all' ? 0 : +which;
+  const itemId = +which;
   const cfg = { ...DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('olxw.deckcfg') || '{}'); } catch { return {}; } })() };
-  const sortScope = which === 'all' ? 'inbox' : `item.${which}.pending`;   // same scope as the item's Pending tab: one choice, always in sync
-  let sort = normalizeSort(sorts.get(sortScope) ?? 'new', { yearCap: true, itemOnly: which !== 'all' });
-  const st = { offers: [], seen: new Set(), idx: 0, total: 0, loading: false, exhausted: false, median: null, name: which === 'all' ? 'All categories' : '', yearCap: false, hist: [], sess: { approved: 0, rejected: 0, moved: 0 } };
+  const sortScope = `item.${which}.pending`;   // same scope as the item's Pending tab: one choice, always in sync
+  let sort = normalizeSort(sorts.get(sortScope) ?? 'new', { yearCap: true, itemOnly: true });
+  const st = { offers: [], seen: new Set(), idx: 0, total: 0, loading: false, exhausted: false, median: null, name: '', yearCap: false, hist: [], sess: { approved: 0, rejected: 0, moved: 0 } };
   let top = null, preload = null, alive = true, viewer = null;
   document.body.classList.add('deck-open');
   onLeave(() => { alive = false; document.body.classList.remove('deck-open'); document.removeEventListener('keydown', onKey); preload && (preload.src = ''); viewer?.close(); });
@@ -221,7 +221,7 @@ export async function viewDeck(ctx, which) {
         <div class="bulkrow"><input id="b-lt" type="number" inputmode="numeric" placeholder="below zł"><button type="button" class="btn" data-bulk="lt">Reject cheaper</button></div>
         <div class="bulkrow"><input id="b-gt" type="number" inputmode="numeric" placeholder="above zł"><button type="button" class="btn" data-bulk="gt">Reject pricier</button></div></div><div id="bconfirm"></div>` : ''}`;
     sh.querySelector('.sheet-b').onclick = async (e) => {
-      if (e.target.closest('[data-sortsheet]')) { closeSheet(); openSortSheet({ current: sort, ctx: { yearCap: st.yearCap, itemOnly: which !== 'all' }, onPick: async (k) => { sort = k; sorts.set(sortScope, k); await load(true); render(); }, onReset: async () => { sort = DEFAULT_SORT; sorts.reset(sortScope); await load(true); render(); } }); return; }
+      if (e.target.closest('[data-sortsheet]')) { closeSheet(); openSortSheet({ current: sort, ctx: { yearCap: st.yearCap, itemOnly: true }, onPick: async (k) => { sort = k; sorts.set(sortScope, k); await load(true); render(); }, onReset: async () => { sort = DEFAULT_SORT; sorts.reset(sortScope); await load(true); render(); } }); return; }
       const b = e.target.closest('[data-bulk]'); if (b) {
         let q = b.dataset.bulk; if (q === 'lt' || q === 'gt') { const v = +sh.querySelector(q === 'lt' ? '#b-lt' : '#b-gt').value; if (!v) return toast('Enter an amount first', true); q = `price_${q}=${v}`; }
         const pv = await api(`/items/${itemId}/bulk-preview?${q}`, { fresh: true }); const box = sh.querySelector('#bconfirm');

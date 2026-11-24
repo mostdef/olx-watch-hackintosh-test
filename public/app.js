@@ -1,6 +1,7 @@
 import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
 import { suggestListName, categoryOf } from './suggest.js';
+import { makeSortable } from './drag.js';
 import { sortsFor, sortShort, sortStore, normalizeSort, DEFAULT_SORT } from './sorts.js';
 import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
 const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
@@ -38,6 +39,10 @@ let range = store.get('range', '30d');
 const queue = createQueue({
   storage: (() => { try { localStorage.setItem('olxw.t', '1'); return localStorage; } catch { const m = {}; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => { m[k] = v; } }; } })(),
   post: async (d) => {
+    if (d.kind === 'order') {   // owner's item order: whole list, last write wins (the queue supplies the retry/backoff; the deadline keeps a stalled post from blocking it)
+      const { r } = await tfetch('/api/items/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: d.ids }) }, API_CFG.write);
+      if (r.status === 400 || r.status === 404) throw Object.assign(new Error('order no longer valid'), { final: true }); if (!r.ok) throw new Error('HTTP ' + r.status); DC.markDirty(); return;
+    }
     const { r } = await tfetch(`/api/items/${d.itemId}/offers/${d.oid}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: d.status }) }, API_CFG.write);   // a stalled POST must not block the queue forever: it times out and is retried
     if (r.status === 404 || r.status === 400) throw Object.assign(new Error('offer no longer in this item'), { final: true });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -325,6 +330,7 @@ async function refreshBadge() { try { setPending((await api('/badge', { bg: true
 
 /* ---------- views ---------- */
 async function viewDashboard() {
+  let sortable = null, ordEdit = false; onLeave(() => sortable?.destroy());
   app.innerHTML = '<div class="stack"><div class="skeleton" style="height:90px"></div><div class="skeleton" style="height:320px"></div></div>';
   const load = async () => {
     // Queued decisions not yet on the server would make every count look stale: let them land first (short wait), then read fresh.
@@ -355,7 +361,8 @@ async function viewDashboard() {
       </div>
       <div class="panel"><div class="card-h"><h2>All items · median price change since start of range</h2><div class="legend">${idxSeries.map((s) => `<span><i style="background:${s.color}"></i> ${esc(s.label)}</span>`).join('')}</div></div><div id="idx"></div></div>
       <div class="layout">
-        <div class="grid2" id="cards">${o.items.map((it, n) => card(it, n)).join('')}</div>
+        <div><div class="row between ord-bar"><h2>Tracked items</h2><div class="row"><button class="btn sm" id="ord-reset" ${o.order_custom ? '' : 'hidden'}>Reset order</button><button class="btn sm" id="ord-edit" aria-pressed="${ordEdit}">${ordEdit ? 'Done' : 'Edit order'}</button></div></div>
+        <div class="grid2 sortable${ordEdit ? ' ord-edit' : ''}" id="cards">${o.items.map((it, n) => card(it, n)).join('')}</div></div>
         <aside class="panel" style="position:sticky;top:76px"><div class="card-h"><h2>Recent price changes</h2><span class="muted" style="font-size:12px">${RANGES.find((r) => r[0] === range)[1]}</span></div>
           <div class="feed">${o.changes.length ? o.changes.map(feedItem).join('') : '<div class="muted" style="padding:20px 4px">No price changes among approved offers in this range yet. Approve offers from the inbox, then changes show up after the next scans.</div>'}</div></aside>
       </div>
@@ -369,6 +376,14 @@ async function viewDashboard() {
         { key: 'min', label: 'Min', color: '#7dffb2', width: 1.3, opacity: .75, points: pts('min') },
         { key: 'median', label: 'Median', color: COLORS[(it.id - 1) % COLORS.length], width: 2.2, glow: true, area: true, points: pts('median') }], empty: 'No approved offers yet' }));
     });
+    sortable?.destroy();
+    sortable = makeSortable($('#cards'), { onReorder: (ids) => { queue.enqueue({ kind: 'order', ids }); o.order_custom = true; $('#ord-reset').hidden = false; }, topInset: () => Math.max(0, document.querySelector('header.top')?.getBoundingClientRect().bottom ?? 60), bottomInset: () => document.querySelector('.tabbar')?.offsetHeight ?? 70 });
+    sortable.setEdit(ordEdit);
+    const cardsEl = $('#cards');
+    cardsEl.addEventListener('click', (e) => { const b = e.target.closest('.ord-up, .ord-dn'); if (!b) return; const c = b.closest('[data-id]'); sortable.move(+c.dataset.id, b.classList.contains('ord-up') ? -1 : 1); b.focus?.(); });
+    cardsEl.addEventListener('keydown', (e) => { const h = e.target.closest('.ord-h'); if (!h || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return; e.preventDefault(); sortable.move(+h.closest('[data-id]').dataset.id, e.key === 'ArrowUp' ? -1 : 1); h.focus(); });
+    $('#ord-edit').onclick = () => { ordEdit = !ordEdit; sortable.setEdit(ordEdit); $('#ord-edit').textContent = ordEdit ? 'Done' : 'Edit order'; $('#ord-edit').setAttribute('aria-pressed', String(ordEdit)); };
+    $('#ord-reset').onclick = async () => { try { await queue.drained(8000).catch(() => {}); await api('/items/order/reset', { method: 'POST', body: {} }); toast('Order reset to the standard order'); load(); } catch (er) { toast(er.message, true); } };
     $('#range').onclick = (e) => { const r = e.target.dataset.r; if (!r) return; range = r; store.set('range', r); load(); };
     $('#runall').onclick = async (e) => { e.target.disabled = true; try { await api('/scrape', { method: 'POST', body: {} }); toast('Scan started — polite pace, ~4 requests per item'); } catch (er) { toast(er.message, true); } load(); };
     $('#add').onclick = () => { location.hash = '#/new'; };
@@ -380,7 +395,8 @@ const feedItem = (c) => `<a class="fi" href="#/offer/${c.offerId}"><div class="t
 
 function card(it, n) {
   const c = it.counts, now = it.now, ch = it.median_change_pct;
-  return `<div class="panel hover" style="animation:rise .4s both;animation-delay:${n * 40}ms">
+  return `<div class="panel hover ord-card" data-id="${it.id}" style="animation:rise .4s both;animation-delay:${n * 40}ms">
+    <div class="ord-ctl"><button type="button" class="ord-h" aria-label="Drag ${esc(it.name)} to reorder (or use the arrow keys)">⋮⋮</button><button type="button" class="ord-up" aria-label="Move ${esc(it.name)} up">▲</button><button type="button" class="ord-dn" aria-label="Move ${esc(it.name)} down">▼</button></div>
     <div class="card-h"><a class="t" href="#/item/${it.id}">${esc(it.name)}</a>${c.pending ? `<a class="chip pending" href="#/item/${it.id}/pending">${c.pending} pending</a>` : '<span class="chip">0 pending</span>'}</div>
     <div class="row between" style="margin-bottom:6px"><div><span class="big">${now ? money(now.median) : '—'}</span> <span class="muted" style="font-size:12px">median</span></div>
       <div class="delta ${ch == null ? 'flat' : ch < -0.05 ? 'down' : ch > 0.05 ? 'up' : 'flat'}">${ch == null ? '' : (ch > 0 ? '▲ +' : ch < 0 ? '▼ ' : '') + ch.toFixed(1) + '%'}</div></div>
@@ -442,7 +458,7 @@ async function viewItem(id, tab) {
     if (showAvg) series.push({ key: 'avg', label: 'Average', color: '#ffc46b', width: 1.6, dash: '5 4', points: pts('avg') });
     series.push({ key: 'median', label: 'Median', color: col, width: 2.6, glow: true, area: !showLines, points: pts('median') });
     const cnt = Object.fromEntries(d.series.map((p) => [p.t, p.count]));
-    charts.push(lineChart($('#main'), { id: 'main', height: 340, series, yFmt: money, tMax: Date.now(), extraTip: (t) => (cnt[t] ?? '?') + ' offers', empty: 'Approve offers below to build this chart', includeBackgroundInScale: true, markers: it.baseline_at ? [{ t: Date.parse(it.baseline_at), label: 'opening snapshot' }] : [] }));
+    charts.push(lineChart($('#main'), { id: 'main', height: 340, series, yFmt: money, yCompact: true, yUnit: 'zł', yMin0: true, tMax: Date.now(), extraTip: (t) => (cnt[t] ?? '?') + ' offers', empty: 'Approve offers below to build this chart', includeBackgroundInScale: true, markers: it.baseline_at ? [{ t: Date.parse(it.baseline_at), label: 'opening snapshot' }] : [] }));
     boxPlot($('#dist'), [{ label: 'Opening snapshot', color: '#ffc46b', dist: d.distribution.opening }, { label: 'Latest scan', color: col, dist: d.distribution.now }], (v) => money(v));
     $('#range').onclick = (e) => { const r = e.target.dataset.r; if (r) { range = r; store.set('range', r); load(); } };
     $('#tmin').onchange = (e) => { showMin = e.target.checked; render(d, offers); }; $('#tavg').onchange = (e) => { showAvg = e.target.checked; render(d, offers); };
@@ -510,7 +526,7 @@ async function viewInboxGrid() {
   const card = (href, name, n, stack) => `<a class="catcard" href="${href}"><div class="stk">${(stack.length ? stack : [{}]).slice(0, 3).reverse().map((t, i, arr) => `<div class="sl s${arr.length - 1 - i}">${stackImg(t)}</div>`).join('')}</div><div class="cn">${esc(name)}</div><div class="cc">${n}</div></a>`;
   const draw = () => {
     app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${sum.total} waiting · pick a category to review</div></div><div class="row"><button class="btn sm" id="rf" title="Refresh">↻</button><button class="btn sm" id="lv">List view</button></div></div>
-      ${sum.total ? `<div class="catgrid">${card('#/inbox/deck/all', 'All categories', sum.total, sum.categories.flatMap((c) => c.stack.slice(0, 1)))}${sum.categories.map((c) => card(`#/inbox/deck/${c.id}`, c.name, c.pending, c.stack)).join('')}</div>` : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
+      ${sum.total ? `<div class="catgrid${sum.categories.length === 1 ? ' one' : ''}">${sum.categories.map((c) => card(`#/inbox/deck/${c.id}`, c.name, c.pending, c.stack)).join('')}</div>` : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
     $('#lv').onclick = () => { store.set('inbox', 'list'); viewRoute(); }; $('#rf').onclick = () => doRefresh();
   };
   draw();
@@ -600,7 +616,7 @@ async function viewOffer(id) {
   const setPhoto = (i) => { cur = (i + photos.length) % photos.length; const gm = $('#gm'); if (!gm) return; const im = $('#gimg'); im.src = photos[cur]; im.fetchPriority = 'high'; if (photos[cur + 1]) { const pre = new Image(); pre.decoding = 'async'; pre.src = photos[cur + 1]; } $('#gt').querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === cur)); };
   if (photos.length) { setPhoto(0); $('#gt').onclick = (e) => { const i = e.target.closest('[data-i]')?.dataset.i; if (i != null) setPhoto(+i); }; $('#gm .l').onclick = () => setPhoto(cur - 1); $('#gm .r').onclick = () => setPhoto(cur + 1); }
   const pts = priced.map((h) => [Date.parse(h.t), h.price]);
-  charts.push(lineChart($('#ph'), { id: 'ph', height: 260, yFmt: (v) => money(v), tMax: gone ? undefined : Date.now(), markers: d.baselines.map((b) => ({ t: Date.parse(b), label: 'opening snapshot' })), series: [{ key: 'p', label: 'Price', color: '#5ee0ff', width: 2.4, step: true, glow: true, area: true, dots: pts.length < 40, points: pts, endAt: gone ? undefined : Date.now() }], empty: 'No priced observations' }));
+  charts.push(lineChart($('#ph'), { id: 'ph', height: 260, yFmt: (v) => money(v), yCompact: true, yUnit: 'zł', yMin0: true, tMax: gone ? undefined : Date.now(), markers: d.baselines.map((b) => ({ t: Date.parse(b), label: 'opening snapshot' })), series: [{ key: 'p', label: 'Price', color: '#5ee0ff', width: 2.4, step: true, glow: true, area: true, dots: pts.length < 40, points: pts, endAt: gone ? undefined : Date.now() }], empty: 'No priced observations' }));
   app.querySelectorAll('[data-undo]').forEach((b) => b.onclick = async () => { try { await api(`/moves/${b.dataset.undo}/undo`, { method: 'POST', body: {} }); toast('Move undone'); refreshBadge(); viewOffer(id); } catch (er) { toast(er.message, true); } });
   app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => {
     if (e.target.closest('[data-move]')) { const l = d.links.find((x) => x.item_id === +g.dataset.item); openMoveSheet({ itemId: l.item_id, itemName: l.item_name, offer: { id: o.id, title: o.title, status: l.status }, onDone: () => viewOffer(id) }); return; }
@@ -832,6 +848,7 @@ function runView(a, b, c) {
   if (a === 'item' && b && c === 'edit') return viewWizard({ app, api, esc, money, toast, $ }, +b);
   if (a === 'item' && b) return viewItem(+b, c);
   if (a === 'offer' && b) return viewOffer(b);
+  if (a === 'inbox' && b === 'deck' && !/^\d+$/.test(c ?? '')) { location.replace('#/inbox'); return; }   // the old "All categories" deck is gone: back to the category grid
   if (a === 'inbox' && b === 'deck') return viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump, sorts, openSortSheet }, c || 'all');
   if (a === 'inbox') return viewInbox();
   if (a === 'archive') return viewArchive();

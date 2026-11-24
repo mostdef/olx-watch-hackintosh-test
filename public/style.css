@@ -275,3 +275,8 @@ body.ord-dragging { -webkit-user-select: none; user-select: none; cursor: grabbi
 .btn[hidden] { display: none !important; }
 
 #app[data-swap] .panel, #app[data-swap] .offer, #app[data-swap] .catcard { animation: none !important; }
+
+/* moved chip is a button: tap = move it back to where it came from (or elsewhere) */
+button.tag.moved { font: inherit; font-size: inherit; cursor: pointer; background: rgba(167,139,250,.10); min-height: 28px; display: inline-flex; align-items: center; gap: 4px; }
+button.tag.moved:active { background: rgba(167,139,250,.25); }
+.mrow.origin { border-color: rgba(167,139,250,.45); background: rgba(167,139,250,.07); }

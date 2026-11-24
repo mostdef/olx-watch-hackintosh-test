@@ -298,6 +298,43 @@ await step('Dashboard pull-to-refresh: offline shows the retry toast and keeps t
   const toast = await ev(`[...document.querySelectorAll('.toast')].map(t=>t.innerText).join(' | ')`), after = await ev(`document.querySelectorAll('#cards [data-id]').length`);
   await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }); await sleep(500);
   return after === before && /Retry/.test(toast) ? `page kept (${after} cards), toast: ${toast.replace(/\n/g, ' ')}` : `FAIL cards ${before}->${after} toast="${toast}"`; });
+
+// ---- moved chip: tap it to move the offer back to where it came from (or elsewhere) ----
+const postJ = (path, body) => fetch(BASE + '/api' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+const where = async (oid) => (await api(`/offers/${oid}`)).links.map((l) => `${l.item_id}:${l.status}${l.moved_from ? '<' + l.moved_from : ''}`).join(',');
+const movedSetup = async (_from, to, n = 1) => { const ov = (await api('/overview?range=30d')).items.filter((x) => x.id !== to && x.counts.pending > 0).sort((a, b) => b.counts.pending - a.counts.pending)[0]; const offs = (await api(`/items/${ov.id}/offers?view=pending`)).slice(0, n); const out = []; for (const o of offs) { const r = await postJ(`/items/${ov.id}/offers/${o.id}/move`, { to_item: to, mode: 'keep' }); out.push({ oid: o.id, move: r.move_id, from: ov.id, fromName: ov.name }); } return out; };
+const E1 = items.find((i) => i.id !== D.id && i.id !== A.id) ?? B;
+await step('Moved chip, destination item tab: tap chip -> "Move back" -> offer is back in the origin item; toast Undo moves it here again', async () => {
+  const [m] = await movedSetup(D.id, E1.id); await goto(`#/item/${E1.id}/pending`); await sleep(1300);
+  const hasChip = await ev(`!!document.querySelector('.offer[data-oid="${m.oid}"] [data-unmove]')`); const label = await ev(`document.querySelector('.offer[data-oid="${m.oid}"] [data-unmove]')?.textContent`);
+  await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await sleep(900);
+  const origin = await ev(`document.querySelector('#sheet .mrow.origin .mn')?.innerText`);
+  await tap('#sheet .mrow.origin [data-back]'); await sleep(1500);
+  const w1 = await where(m.oid), toast = await ev(`document.querySelector('.toast')?.innerText.replace(/\\n/g,' ')`);
+  await tap('.toast .btn:not(a)'); await sleep(1500); const w2 = await where(m.oid);
+  return hasChip && /moved from/i.test(label) && /↩/.test(origin) && w1 === `${m.from}:pending` && /Moved back/.test(toast) && w2 === `${E1.id}:pending<${m.from}` ? `chip "${label}", sheet origin "${origin.replace(/\n/g, ' ')}", back -> ${w1}, Undo -> ${w2}` : `FAIL chip=${hasChip} label=${label} origin=${origin} w1=${w1} toast=${toast} w2=${w2}`; });
+await step('Moved chip, Inbox list view: same one-tap move back', async () => {
+  const [m] = await movedSetup(D.id, E1.id); await ev("localStorage.setItem('olxw.inbox','list')"); await goto('#/inbox'); await sleep(1500);
+  const has = await ev(`!!document.querySelector('.offer[data-oid="${m.oid}"] [data-unmove]')`); if (!has) return `FAIL no chip in the Inbox list for ${m.oid}`;
+  await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await sleep(900); await tap('#sheet .mrow.origin [data-back]'); await sleep(1500);
+  const w = await where(m.oid); await ev("localStorage.removeItem('olxw.inbox')");
+  return w === `${m.from}:pending` ? `moved back from the Inbox list -> ${w}` : `FAIL ${w}`; });
+await step('Moved chip, swipe deck: chip on the card, tap it, move back, deck advances (no new swipe direction)', async () => {
+  const [m] = await movedSetup(D.id, E1.id); await goto(`#/inbox/deck/${E1.id}`); await sleep(1800);
+  const top = await ev(`document.querySelector('.dcard.d0')?.dataset.oid`); const ids = (await api(`/items/${E1.id}/deck?sort=new&limit=24`)).offers.map((o) => o.id);
+  if (!ids.includes(m.oid)) return `skip (moved offer not in the first deck page: ${ids.length})`;
+  // bring the moved card to the top by deciding the ones above it through the API-free path: use the deck sort that puts newest first and just walk with approve until our card is on top
+  for (let i = 0; i < 40 && (await ev(`document.querySelector('.dcard.d0')?.dataset.oid`)) !== m.oid; i++) { await tap('[data-act=reject]'); await sleep(450); }
+  const onTop = (await ev(`document.querySelector('.dcard.d0')?.dataset.oid`)) === m.oid; if (!onTop) return 'FAIL moved card never reached the top';
+  const chip = await ev(`document.querySelector('.dcard.d0 [data-unmove]')?.innerText`); await tap('.dcard.d0 [data-unmove]'); await sleep(900);
+  const origin = await ev(`document.querySelector('#sheet .mrow.origin .mn')?.innerText`); await tap('#sheet .mrow.origin [data-back]'); await sleep(1500);
+  const w = await where(m.oid), next = await ev(`document.querySelector('.dcard.d0')?.dataset.oid`);
+  void top; return /moved from/i.test(chip) && /↩/.test(origin) && w === `${m.from}:pending` && next !== m.oid ? `deck chip "${chip}", moved back -> ${w}, deck advanced` : `FAIL chip=${chip} origin=${origin} w=${w} next=${next}`; });
+await step('Moved chip: "move elsewhere" still lists the other items and the counts stay consistent', async () => {
+  const [m] = await movedSetup(D.id, E1.id); await goto(`#/item/${E1.id}/pending`); await sleep(1300); await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await sleep(900);
+  const rows = await ev(`document.querySelectorAll('#sheet .mrow:not(.origin)').length`), dupOrigin = await ev(`[...document.querySelectorAll('#sheet .mrow:not(.origin) .mn')].some(e=>e.innerText.trim()===${JSON.stringify(m.fromName)})`);
+  await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`); const cc = await api('/counts-check');
+  return rows >= 1 && !dupOrigin && cc.consistent ? `${rows} other targets, origin not repeated, counts consistent` : `FAIL rows=${rows} dupOrigin=${dupOrigin} consistent=${cc.consistent}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

@@ -50,7 +50,7 @@ export async function viewDeck(ctx, which) {
       <div class="din" data-region="info">
         <div class="dtitle">${esc(o.title)}</div>
         <div class="dprice"><b>${o.price != null ? money(o.price, o.currency) : esc(o.price_label || '—')}</b>${pct != null ? `<span class="delta ${pct < 0 ? 'down' : pct > 0 ? 'up' : 'flat'}">${pct > 0 ? '+' : ''}${pct.toFixed(0)}% vs median</span>` : ''}</div>
-        <div class="dmeta">${yr}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : o.seller_type === 'private' ? '<span class="muted">private</span>' : ''}<span class="muted">${first ? 'seen ' + first : ''}</span>${which === 'all' && o.item_name ? `<span class="tag pending">${esc(o.item_name)}</span>` : ''}</div>
+        <div class="dmeta">${yr}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : o.seller_type === 'private' ? '<span class="muted">private</span>' : ''}${o.moved_from ? `<button type="button" class="tag moved" data-unmove title="Moved here from ${esc(o.moved_from_name || 'another item')}">moved${o.moved_from_name ? ' from ' + esc(o.moved_from_name.length > 22 ? o.moved_from_name.slice(0, 21) + '…' : o.moved_from_name) : ''} ↩</button>` : ''}<span class="muted">${first ? 'seen ' + first : ''}</span>${which === 'all' && o.item_name ? `<span class="tag pending">${esc(o.item_name)}</span>` : ''}</div>
         <div class="ddesc">${esc(o.desc || '')}</div>
       </div>
       <div class="dstamp ok">APPROVE</div><div class="dstamp no">REJECT</div><div class="dstamp mv">MOVE</div></article>`;
@@ -133,9 +133,9 @@ export async function viewDeck(ctx, which) {
     if (h.moveId) { api(`/moves/${h.moveId}/undo`, { method: 'POST', body: {} }).then(() => { st.sess.moved--; st.idx = Math.max(0, st.idx - 1); st.total++; setPending(getPending() + 1); render(); }).catch((e) => { toast(e.message, true); st.hist.push(h); }); return; }
     queue.enqueue({ itemId: h.iid, oid: h.o.id, status: 'pending' }); st.sess[h.status]--; st.idx = Math.max(0, st.idx - 1); st.total++; setPending(getPending() + 1); render();
   }
-  function startMove() {
+  function startMove(back = false) {
     const o = cur(); if (!o) return; let moved = false;
-    openMoveSheet({ itemId: o.item_id ?? itemId, itemName: o.item_name ?? st.name, offer: { id: o.id, title: o.title, status: 'pending' },
+    openMoveSheet({ itemId: o.item_id ?? itemId, itemName: o.item_name ?? st.name, offer: { id: o.id, title: o.title, status: 'pending' }, origin: back && o.moved_from ? { id: o.moved_from, name: o.moved_from_name } : null,
       onDone: (r) => { if (r?.undone) return; moved = true; st.hist.push({ o, iid: o.item_id ?? itemId, moveId: r.move_id }); if (st.hist.length > 10) st.hist.shift(); st.sess.moved++; st.idx++; st.total = Math.max(0, st.total - 1); setPending(Math.max(0, getPending() - 1)); render(); },
       onCancel: () => { if (!moved && top?.el) { top.el.style.transition = 'transform .25s cubic-bezier(.2,.8,.2,1), opacity .2s'; top.el.style.transform = ''; top.el.style.opacity = ''; top.busy = false; } } });
   }
@@ -144,7 +144,7 @@ export async function viewDeck(ctx, which) {
   const arb = createArbiter(cfg, innerWidth);
   let drag = null;
   app.addEventListener('pointerdown', (e) => {
-    if (!top || !top.el.contains(e.target) || e.button > 0 || document.getElementById('sheet') || viewer) return;
+    if (!top || !top.el.contains(e.target) || e.button > 0 || document.getElementById('sheet') || viewer || e.target.closest('[data-unmove]')) return;   // (the moved chip is a button: no gesture, no pointer capture)
     const region = e.target.closest('[data-region]')?.dataset.region; if (!region) return;
     let third = 'center'; if (region === 'photo') { const r = top.el.querySelector('.dph').getBoundingClientRect(), f = (e.clientX - r.left) / r.width; third = f < 1 / 3 ? 'left' : f > 2 / 3 ? 'right' : 'center'; }
     if (!arb.start({ region, third, x: e.clientX, y: e.clientY, t: e.timeStamp })) return;
@@ -243,6 +243,7 @@ export async function viewDeck(ctx, which) {
       <div class="dhint" ${store.get('deckhint', '') === 'x' ? 'hidden' : ''}><span>Drag the <b>info area</b> → approve · ← reject · ↑ move. Drag the <b>photo</b> (or tap its edges) to flip photos; tap the photo to enlarge.</span><button type="button" class="btn sm" data-hint-x>Got it</button></div></div>`;
   app.querySelector('.deck').addEventListener('click', (e) => {
     const a = e.target.closest('[data-act]')?.dataset.act; if (a === 'approve') act('approved'); else if (a === 'reject') act('rejected'); else if (a === 'undo') undo(); else if (a === 'move') startMove();
+    if (e.target.closest('[data-unmove]')) { e.stopPropagation(); startMove(true); }
     if (e.target.closest('[data-hint-x]')) { store.set('deckhint', 'x'); app.querySelector('.dhint').hidden = true; }
     if (e.target.closest('#dtools')) openTools();
   });

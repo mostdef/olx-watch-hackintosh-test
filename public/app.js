@@ -176,15 +176,18 @@ function closeSheet() { const el = document.getElementById('sheet'); if (!el) re
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
 /** "Move to…" sheet: likely siblings first. Pending offers move in one tap; others choose keep-status or pending. */
-async function openMoveSheet({ itemId, itemName, offer, onDone, onCancel }) {
+async function openMoveSheet({ itemId, itemName, offer, onDone, onCancel, origin = null }) {   // origin = { id, name } of the item this offer was moved here from: offers a one-tap "Move back"
   let didMove = false;
   const sh = openSheet(`Move “${esc(clip(offer.title, 44))}”<small>from <b>${esc(itemName)}</b></small>`, '<div class="skeleton" style="height:140px"></div>');
   sh._onClose = () => { if (!didMove) onCancel?.(); };
   let targets; try { targets = await api(`/items/${itemId}/move-targets`); } catch (e) { closeSheet(); return toast(e.message, true); }
   const pend = offer.status === 'pending';
   const row = (t) => `<div class="mrow"><div class="mn">${esc(t.name)}</div><div class="mb">${pend ? `<button class="btn primary" data-to="${t.id}" data-mode="keep">Move</button>` : `<button class="btn primary" data-to="${t.id}" data-mode="keep">Move, keep ${esc(offer.status)}</button><button class="btn" data-to="${t.id}" data-mode="pending">Move to pending</button>`}</div></div>`;
+  if (origin && !targets.some((t) => t.id === origin.id)) origin = null;   // the origin item no longer exists: only "move elsewhere"
+  if (origin) targets = targets.filter((t) => t.id !== origin.id);
   const sib = targets.filter((t) => t.sibling), rest = targets.filter((t) => !t.sibling);
-  const body = sh.querySelector('.sheet-b'); const listHtml = () => `<button type="button" class="btn primary newlist" data-newlist>＋ New list…</button>` + (sib.length ? `<div class="mh">Likely</div>${sib.map(row).join('')}` : '') + (rest.length ? `<div class="mh">${sib.length ? 'Other items' : 'Items'}</div>${rest.map(row).join('')}` : '') + (targets.length ? '' : '<div class="muted">No other tracked items.</div>') + '<div class="muted" style="font-size:12px;margin-top:10px">Price history and photos move with the offer. It stays out of this item’s inbox from now on.</div>';
+  const originRow = () => origin ? `<div class="mh" style="margin-top:0">Moved here from</div><div class="mrow origin"><div class="mn">↩ ${esc(origin.name)}</div><div class="mb">${pend ? `<button class="btn primary" data-to="${origin.id}" data-mode="keep" data-back>Move back</button>` : `<button class="btn primary" data-to="${origin.id}" data-mode="keep" data-back>Move back, keep ${esc(offer.status)}</button><button class="btn" data-to="${origin.id}" data-mode="pending" data-back>Move back to pending</button>`}</div></div><div class="mh">Or move it somewhere else</div>` : '';
+  const body = sh.querySelector('.sheet-b'); const listHtml = () => originRow() + `<button type="button" class="btn primary newlist" data-newlist>＋ New list…</button>` + (sib.length ? `<div class="mh">Likely</div>${sib.map(row).join('')}` : '') + (rest.length ? `<div class="mh">${sib.length ? 'Other items' : 'Items'}</div>${rest.map(row).join('')}` : '') + (targets.length ? '' : '<div class="muted">No other tracked items.</div>') + '<div class="muted" style="font-size:12px;margin-top:10px">Price history and photos move with the offer. It stays out of this item’s inbox from now on.</div>';
   body.innerHTML = listHtml();
   const finish = (r, label) => {
     didMove = true; closeSheet();
@@ -196,7 +199,7 @@ async function openMoveSheet({ itemId, itemName, offer, onDone, onCancel }) {
     const b = e.target.closest('[data-to]'); if (!b) return; sh.querySelectorAll('button').forEach((x) => (x.disabled = true));
     try {
       const r = await api(`/items/${itemId}/offers/${offer.id}/move`, { method: 'POST', body: { to_item: +b.dataset.to, mode: b.dataset.mode } });
-      finish(r, 'Moved to');
+      finish(r, b.hasAttribute('data-back') ? 'Moved back to' : 'Moved to');
     } catch (er) { toast(er.message, true); sh.querySelectorAll('button').forEach((x) => (x.disabled = false)); }
   };
 
@@ -485,8 +488,8 @@ async function viewItem(id, tab) {
     $('#ctx-b').onclick = () => openJump({ currentId: id, tab, tabs: tabsDef, onItem: (i) => { location.hash = `#/item/${i}/${tab}`; }, onTab: (t) => { store.set('tab', t); history.replaceState(null, '', `#/item/${id}/${t}`); viewRoute(); } });
     $('#offers').onclick = (e) => {
       if (e.target.closest('[data-more]')) { shown += PAGE; render(d, offers); return; }
-      const mvb = e.target.closest('[data-move]');
-      if (mvb) { const o = offers.find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: id, itemName: it.name, offer: o, onDone: () => load() }); return; }
+      const mvb = e.target.closest('[data-move], [data-unmove]');
+      if (mvb) { const o = offers.find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: id, itemName: it.name, offer: o, origin: mvb.hasAttribute('data-unmove') && o.moved_from ? { id: o.moved_from, name: o.moved_from_name } : null, onDone: () => load() }); return; }
       const b = e.target.closest('[data-d]'); if (!b) return;
       const card = b.closest('[data-oid]'), oid = card.dataset.oid, to = b.dataset.d;
       queue.enqueue({ itemId: id, oid, status: to });                 // instant: no waiting for the network
@@ -508,7 +511,7 @@ function offerCard(o, tab, i = 0, itemId) {
     <a class="ph ${src ? '' : 'none'}" href="#/offer/${o.id}">${src ? `<img src="${esc(src)}" width="480" height="360" loading="lazy" decoding="async" alt="">` : ''}${o.photos.length > 1 ? `<span class="ct">${o.photos.length} 📷</span>` : ''}</a>
     <div class="b"><a class="ti" href="#/offer/${o.id}">${esc(o.title)}</a>
       <div class="row between"><span class="pr">${o.price != null ? money(o.price, o.currency) : esc(o.price_label || '—')}</span>${delta != null ? `<span class="delta ${delta < 0 ? 'down' : 'up'}">${delta < 0 ? '▼' : '▲'} ${Math.abs(delta).toFixed(1)}%</span>` : ''}</div>
-      <div class="meta">${o.year ? `<span class="tag yr" title="Year of production (${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'read from the title' : 'from the description'})">${o.year}</span>` : (o.year_cap ? '<span class="tag yr unk" title="Year could not be determined">year ?</span>' : '')}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.moved_from ? `<span class="tag moved" title="Moved here from ${esc(o.moved_from_name || 'another item')}">moved</span>` : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
+      <div class="meta">${o.year ? `<span class="tag yr" title="Year of production (${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'read from the title' : 'from the description'})">${o.year}</span>` : (o.year_cap ? '<span class="tag yr unk" title="Year could not be determined">year ?</span>' : '')}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.moved_from ? `<button type="button" class="tag moved" data-unmove title="Moved here from ${esc(o.moved_from_name || 'another item')} — tap to move it back or elsewhere">moved${o.moved_from_name ? ' from ' + esc(clip(o.moved_from_name, 22)) : ''} ↩</button>` : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
       <div class="act">${btn[tab]}${mv}</div></div></article>`;
 }
 
@@ -556,8 +559,8 @@ async function viewInboxList() {
         }
         entry[2].shown += PAGE; draw(); return;
       }
-      const mvb = e.target.closest('[data-move]');
-      if (mvb) { const o = entry[1].find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: entry[0].id, itemName: entry[0].name, offer: o, onDone: async () => { const y = scrollY; await viewInbox(); scrollTo(0, y); } }); return; }
+      const mvb = e.target.closest('[data-move], [data-unmove]');
+      if (mvb) { const o = entry[1].find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: entry[0].id, itemName: entry[0].name, offer: o, origin: mvb.hasAttribute('data-unmove') && o.moved_from ? { id: o.moved_from, name: o.moved_from_name } : null, onDone: async () => { const y = scrollY; await viewInbox(); scrollTo(0, y); } }); return; }
       const b = e.target.closest('[data-d]'); if (!b) return;
       const card = b.closest('[data-oid]');
       queue.enqueue({ itemId: +g.dataset.item, oid: card.dataset.oid, status: b.dataset.d });   // instant, background sync

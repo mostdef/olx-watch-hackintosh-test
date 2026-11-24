@@ -9,6 +9,13 @@ const IMG_MAX = 150, API_MAX = 40;
 // counts must never be stale: only the heavy overview and status are SWR (the app follows up with a live read); inbox/badge/items-lite go to the network first
 const API_SWR = /^\/api\/(overview|status)(\?|$)/;
 const API_FALLBACK = /^\/api\/(overview|status|items(\/\d+)?(\/offers)?|offers\/[^/]+|categories|badge|inbox|items-lite|archive(\/status)?)(\?|$)/;
+// load telemetry: what this worker did for each request (source + time), read by the page for its timing beacon. BOOT tells whether the worker itself was cold-started.
+const BOOT = Date.now(), LOG = [];
+const respond = (e, kind, run) => {
+  const t0 = Date.now(), ent = [t0, new URL(e.request.url).pathname.slice(0, 60), kind, '?', -1, 0]; if (LOG.length >= 90) LOG.shift(); LOG.push(ent);
+  e.respondWith(run(ent).then((res) => { ent[4] = Date.now() - t0; ent[5] = res.status; return res; }, (err) => { ent[4] = Date.now() - t0; ent[5] = -1; throw err; }));
+};
+self.addEventListener('message', (e) => { if (e.data?.type === 'rum' && e.ports?.[0]) e.ports[0].postMessage({ boot: BOOT, ver: VERSION, log: LOG.slice(-70) }); });
 const NEVER = /^\/api\/(digest|new|push|mail|diag|export|backup)/;
 
 self.addEventListener('install', (e) => {
@@ -26,46 +33,47 @@ const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error('
 const tell = async (msg) => { for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage(msg); };
 
 /** Shell: exactly the cached snapshot of this version; network only if a file is missing from it. */
-async function shell(req) {
+async function shell(req, ent = []) {
   const c = await caches.open(SHELL);
   const hit = await c.match(req, { ignoreSearch: true });
-  if (hit) return hit;
-  return fetch(req);
+  if (hit) { ent[3] = 'cache'; return hit; }
+  ent[3] = 'net'; return fetch(req);
 }
 /** Instant from cache, refreshed in the background; the page is told so it can re-render quietly. First visit: network. */
-async function swr(req) {
-  const c = await caches.open(API); const hit = await c.match(req);
+async function swr(req, ent = []) {
+  const c = await caches.open(API); const hit = await c.match(req); ent[3] = hit ? 'stale' : 'net';
   const refresh = fetch(req).then(async (res) => { if (res.ok) { const prev = hit ? await hit.clone().text() : null; await c.put(req, res.clone()); trim(API, API_MAX); if (hit && prev !== (await res.clone().text())) tell({ type: 'refreshed', url: new URL(req.url).pathname + new URL(req.url).search }); } return res; });
   if (hit) { refresh.catch(() => {}); tell({ type: 'refreshing', url: new URL(req.url).pathname }); return hit; }
   return refresh;
 }
-async function networkWithFallback(req, ms = 10000) {
+async function networkWithFallback(req, ent = [], ms = 10000) {
   const c = await caches.open(API);
-  try { const res = await Promise.race([fetch(req), timeout(ms)]); if (res.ok) { c.put(req, res.clone()).then(() => trim(API, API_MAX)).catch(() => {}); } return res; }
-  catch (e) { const hit = await c.match(req); if (hit) return hit; throw e; }
+  try { ent[3] = 'net'; const res = await Promise.race([fetch(req), timeout(ms)]); if (res.ok) { c.put(req, res.clone()).then(() => trim(API, API_MAX)).catch(() => {}); } return res; }
+  catch (e) { const hit = await c.match(req); if (hit) { ent[3] = 'fallback'; return hit; } throw e; }
 }
 
 self.addEventListener('fetch', (e) => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
-  if (NEVER.test(url.pathname) || url.pathname === '/sw.js') return;
+  if (NEVER.test(url.pathname) || url.pathname === '/sw.js' || url.pathname === '/diag.html') return;   // the network test must always measure the network
   if (req.mode === 'navigate') {
     // the app shell is the cached snapshot (instant, consistent); if it is missing/broken fall back to the network, then the offline page
-    e.respondWith((async () => { try { const c = await caches.open(SHELL); const hit = await c.match('/'); if (hit) return hit; return await Promise.race([fetch(req), timeout(8000)]); } catch { return (await caches.match('/offline.html')) || new Response('offline', { status: 503 }); } })());
+    // (only the app itself is the shell: any other page, e.g. /offline.html, is looked up by its own path)
+    respond(e, 'nav', async (ent) => { try { const c = await caches.open(SHELL); const hit = await c.match(url.pathname === '/' || url.pathname === '/index.html' ? '/' : req, { ignoreSearch: true }); if (hit) { ent[3] = 'cache'; return hit; } ent[3] = 'net'; return await Promise.race([fetch(req), timeout(8000)]); } catch { ent[3] = 'offline'; return (await caches.match('/offline.html')) || new Response('offline', { status: 503 }); } });
     return;
   }
   if (url.pathname.startsWith('/api/')) {
     if (!API_FALLBACK.test(url.pathname + url.search)) return;
     const fresh = req.cache === 'no-cache' || req.cache === 'reload'; // pull-to-refresh / explicit refresh must see current data
-    e.respondWith((API_SWR.test(url.pathname + url.search) && !fresh ? swr(req) : networkWithFallback(req)).catch(() => fetch(req)));
+    respond(e, 'api', (ent) => (API_SWR.test(url.pathname + url.search) && !fresh ? swr(req, ent) : networkWithFallback(req, ent)).catch(() => { ent[3] = 'net2'; return fetch(req); }));
     return;
   }
   if (url.pathname.startsWith('/thumbs/')) {                      // immutable: cache-first, bounded
-    e.respondWith((async () => { const c = await caches.open(IMG); const hit = await c.match(req); if (hit) return hit;
-      const res = await fetch(req); if (res.ok) { c.put(req, res.clone()).then(() => trim(IMG, IMG_MAX)).catch(() => {}); } return res; })().catch(() => fetch(req)));
+    respond(e, 'img', (ent) => (async () => { const c = await caches.open(IMG); const hit = await c.match(req); if (hit) { ent[3] = 'cache'; return hit; }
+      ent[3] = 'net'; const res = await fetch(req); if (res.ok) { c.put(req, res.clone()).then(() => trim(IMG, IMG_MAX)).catch(() => {}); } return res; })().catch(() => fetch(req)));
     return;
   }
-  if (/\.(js|css|webmanifest|png|svg|html)$/.test(url.pathname)) e.respondWith(shell(req).catch(() => fetch(req)));
+  if (/\.(js|css|webmanifest|png|svg|html)$/.test(url.pathname)) respond(e, 'shell', (ent) => shell(req, ent).catch(() => fetch(req)));
 });
 
 /* ---- Web Push: iOS requires a visible notification for every push ---- */

@@ -1,40 +1,51 @@
-// Plain-HTTP diagnostics listener bound ONLY to the Mac's Tailscale address (100.64.0.0/10), never to the LAN or the internet.
-// It serves the same Network test page and the three test endpoints (ping / payload / echo) and nothing else, so the phone can compare
-//   https://<mac>.ts.net  (tailscale serve: TLS + HTTP/2)   vs   http://100.x.y.z:4748  (raw tunnel, HTTP/1.1, no TLS)
-// and tell whether stalls come from the tunnel itself or from the TLS/HTTP2 proxy layer in front of the app.
+// DIAGNOSIS ONLY — a second front door for A/B measurements from the phone. Plain HTTP/1.1 bound ONLY to the Mac's Tailscale address
+// (100.64.0.0/10; never the LAN, never 0.0.0.0), forwarding everything to the app on 127.0.0.1. The phone can then load the identical app and
+// /diag.html through
+//   (a) https://<mac>.<tailnet>.ts.net      tailscale serve: TLS + HTTP/2 + MagicDNS          (production path)
+//   (b) http://100.x.y.z:4748               no TLS, no HTTP/2, no DNS                         (raw tunnel)
+//   (c) http://<mac>:4748                   no TLS, no HTTP/2, MagicDNS                       (adds only the name lookup)
+// and the differences point at TLS/H2/serve vs DNS vs the tunnel itself. Service worker and push need HTTPS, so (b)/(c) are for measuring only.
+// Guard: on only until DIAG_UNTIL (then it switches itself off), or explicitly with OLX_WATCH_DIAG_LISTENER=1; =0 (or OLX_WATCH_NO_DIAG_LISTENER=1) disables.
 import http from 'node:http';
 import os from 'node:os';
-import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import type { Socket } from 'node:net';
 import { log } from './log.ts';
 
+export const DIAG_UNTIL = '2026-12-08';
 export const tailnetAddr = (): string | null => {
   for (const list of Object.values(os.networkInterfaces())) for (const a of list ?? []) {
     if (a.family !== 'IPv4') continue; const [x, y] = a.address.split('.').map(Number); if (x === 100 && y >= 64 && y <= 127) return a.address;
   }
   return null;
 };
+export const diagPort = () => Number(process.env.OLX_WATCH_DIAG_PORT ?? 4748);
+export function diagEnabled(env = process.env, now = new Date()): boolean {
+  if (env.OLX_WATCH_NO_DIAG_LISTENER === '1' || env.OLX_WATCH_DIAG_LISTENER === '0') return false;
+  if (env.OLX_WATCH_DIAG_LISTENER === '1') return true;
+  return now.toISOString().slice(0, 10) < DIAG_UNTIL;
+}
+/** The addresses the owner can open for the A/B test (empty when the listener is off). */
+export function diagDoors(baseUrl: string): string[] {
+  const addr = tailnetAddr(); if (!diagEnabled() || !addr || !diagPort() || !/^https:\/\/[^/]+\.ts\.net$/.test(baseUrl)) return [];
+  return [baseUrl, `http://${addr}:${diagPort()}`, `http://${new URL(baseUrl).hostname.split('.')[0]}:${diagPort()}`];
+}
 
-export function startDiagLite(mainPort: number, port = Number(process.env.OLX_WATCH_DIAG_PORT ?? 4748)): http.Server | null {
-  if (!port) return null; const addr = tailnetAddr(); if (!addr) return null;
-  const srv = http.createServer(async (req, res) => {
-    const u = new URL(req.url ?? '/', 'http://x'); const nostore = { 'cache-control': 'no-store' };
-    try {
-      if (u.pathname === '/api/diag/ping') { res.writeHead(204, nostore).end(); return; }
-      if (u.pathname === '/api/diag/payload') { const kb = Math.max(1, Math.min(2048, Number(u.searchParams.get('kb')) || 5)); res.writeHead(200, { ...nostore, 'content-type': 'application/octet-stream' }).end(randomBytes(kb * 1024)); return; }
-      if (u.pathname === '/api/diag/echo' && req.method === 'POST') { let n = 0; for await (const ch of req) { n += ch.length; if (n > 1e6) break; } res.writeHead(200, { ...nostore, 'content-type': 'application/json' }).end(JSON.stringify({ bytes: n })); return; }
-      if (u.pathname === '/api/diag/sample') { res.writeHead(200, { ...nostore, 'content-type': 'application/json' }).end('{"sample":null}'); return; }
-      if (u.pathname === '/api/netlog' && req.method === 'POST') { // forward the result to the app so it lands in the same ring buffer
-        const chunks: Buffer[] = []; let n = 0; for await (const ch of req) { n += ch.length; if (n > 8000) break; chunks.push(ch); }
-        const r = await fetch(`http://127.0.0.1:${mainPort}/api/netlog`, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': String(req.headers['user-agent'] ?? '') }, body: Buffer.concat(chunks) });
-        res.writeHead(r.status, { 'content-type': 'application/json' }).end(await r.text()); return;
-      }
-      if (u.pathname === '/' || u.pathname === '/diag.html') { res.writeHead(200, { ...nostore, 'content-type': 'text/html; charset=utf-8' }).end(await readFile(resolve('public/diag.html'))); return; }
-      res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
-    } catch { try { res.writeHead(500).end(); } catch { /* ignore */ } }
+export function startDiagLite(mainPort: number, port = diagPort(), bind: string | null = tailnetAddr()): http.Server | null {
+  if (!port || !bind || !diagEnabled()) return null;
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+  let seq = 0; const ids = new WeakMap<Socket, { id: number; n: number }>();
+  const srv = http.createServer((req, res) => {
+    const sock = req.socket; let s = ids.get(sock); if (!s) { s = { id: ++seq, n: 0 }; ids.set(sock, s); } s.n++;
+    const host = String(req.headers.host ?? '');
+    const headers: http.OutgoingHttpHeaders = { ...req.headers, 'x-forwarded-for': (sock.remoteAddress ?? '').replace(/^::ffff:/, ''), 'x-olxw-listener': /^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(host) ? 'ip' : 'name', 'x-olxw-conn': `c${s.id}.${s.n}.${sock.remotePort}` };
+    delete headers['tailscale-user-login']; delete headers['x-forwarded-proto']; delete headers.connection;
+    const up = http.request({ host: '127.0.0.1', port: mainPort, method: req.method, path: req.url, headers, agent }, (r) => { res.writeHead(r.statusCode ?? 502, r.headers); r.pipe(res); });
+    up.on('error', () => { if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' }); res.end('upstream error'); });
+    res.on('close', () => { if (!res.writableEnded) up.destroy(); });
+    req.pipe(up);
   });
-  srv.on('error', (e) => log('warn', 'diag listener failed (non-fatal)', { error: String(e), addr, port }));
-  srv.listen(port, addr, () => log('info', 'diag listener (plain HTTP, tailnet address only)', { addr, port }));
+  srv.keepAliveTimeout = 120_000; srv.headersTimeout = 125_000;
+  srv.on('error', (e) => log('warn', 'diag listener failed (non-fatal)', { error: String(e), addr: bind, port }));
+  srv.listen(port, bind, () => log('info', 'diag listener (plain HTTP, tailnet address only, diagnosis)', { addr: bind, port, until: process.env.OLX_WATCH_DIAG_LISTENER === '1' ? 'forced on' : DIAG_UNTIL }));
   return srv;
 }

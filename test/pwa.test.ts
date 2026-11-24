@@ -219,12 +219,14 @@ test('diag: payload endpoint returns incompressible bytes of the requested size 
   const app = apiApp(setup());
   for (const kb of [5, 50, 200]) { const r = await app.request(`/api/diag/payload?kb=${kb}`); assert.equal((await r.arrayBuffer()).byteLength, kb * 1024); assert.equal(r.headers.get('cache-control'), 'no-store'); }
   assert.equal((await (await app.request('/api/diag/payload?kb=999999')).arrayBuffer()).byteLength, 2048 * 1024);
-  const page = await (await app.request('/diag.html')).text(); assert.ok(page.includes('/api/diag/payload?kb=') && page.includes('stalled') && page.includes('/api/netlog') && page.includes('Mobile data') === false && page.includes('mobile data'));
+  const page = await (await app.request('/diag.html')).text(); assert.ok(page.includes('/api/diag/payload?kb=') && page.includes('/api/timing') && page.includes('mobile data') && page.includes('[10,30,60]') && page.includes('length:20') && !/<script[^>]+src=/.test(page));
 });
 
 test('index.html is tiny and self-sufficient (readable if every other request stalls) and has a staged load fallback (progress at 5 s, one automatic fresh retry, error only after 30 s)', async () => {
   const res = await apiApp(setup()).request('/', { headers: { 'accept-encoding': 'br' } });
   const raw = brotliDecompressSync(Buffer.from(await res.arrayBuffer())).toString();
-  assert.ok(raw.length < 7000, `index.html raw ${raw.length} B`);
+  const wire = Buffer.from(await (await apiApp(setup()).request('/', { headers: { 'accept-encoding': 'br' } })).arrayBuffer()).length;
+  assert.ok(raw.length < 14000 && wire < 5200, `index.html raw ${raw.length} B, ${wire} B on the wire (it carries the inline load-telemetry script, which must work even if no other file arrives)`);
+  assert.ok(raw.includes('window.__rum') && raw.includes("/api/timing") && raw.includes("send('stuck')"), 'inline load telemetry, incl. the never-finished case');
   assert.ok(raw.includes('window.__olxw') && raw.includes('did not finish loading') && raw.includes('Still loading') && raw.includes('/diag.html') && raw.includes('<noscript>'));
 });

@@ -46,7 +46,7 @@ const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
     } catch (e) { log('error', 'housekeeping failed', { error: String(e) }); }
     finally { health.counters.repairRunning = false; health.counters.bootStep = 'ready'; }
   }, 3000);
-  if (process.env.OLX_WATCH_NO_DIAG_LISTENER !== '1') startDiagLite(port)?.unref();
+  startDiagLite(port)?.unref();   // diagnosis only: plain-HTTP front door on the tailnet address (self-disabling, see diaglite.ts)
   startMail(db, { cfg: mailCfg });
   startPush(db, { cfg: pushCfg });
   // permanent archive of approved offers: backfill what is missing, then retry anything incomplete every few minutes

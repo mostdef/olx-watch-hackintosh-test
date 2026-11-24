@@ -31,6 +31,8 @@ import { getPushConfig, pushStatus, saveSubscription, removeSubscription, sendTe
 import { getMailConfig, type MailConfig } from './mail/config.ts';
 import { mailStatus } from './mail/service.ts';
 import { buildDigest, parseSince, renderDigestHtml } from './core/digest.ts';
+import { installTiming } from './timing.ts';
+import { diagDoors } from './diaglite.ts';
 
 const RANGES: Record<string, number | null> = { '24h': 864e5, '7d': 7 * 864e5, '30d': 30 * 864e5, '90d': 90 * 864e5, '1y': 365 * 864e5, all: null };
 const sinceFor = (r: string | undefined) => {
@@ -63,6 +65,7 @@ const offerRow = (r: any) => ({
 
 export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMailConfig(), push: PushDeps = { cfg: getPushConfig() }) {
   const app = new Hono();
+  installTiming(app, db);   // real-device load telemetry + per-request log (first, so it sees every request)
 
   // request timing: log anything slower than 1 s; hard 25 s ceiling so a stuck handler can't hang a client forever
   app.use('*', async (c, next) => {
@@ -170,6 +173,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
 
   // ---- network test (see /diag.html): tiny ping, upload sink, a real photo sample, and a ring buffer of client-reported measurements ----
+  app.get('/api/diag/doors', (c) => c.json({ doors: diagDoors(mailCfg.baseUrl) }, 200, { 'cache-control': 'no-store' }));   // the A/B addresses for the network test (empty when the diagnosis listener is off)
   app.get('/api/diag/ping', (c) => new Response(null, { status: 204, headers: { 'cache-control': 'no-store', 'server-timing': `app;dur=0` } }));
   app.post('/api/diag/echo', async (c) => { const t0 = performance.now(); const n = (await c.req.arrayBuffer()).byteLength; return c.json({ bytes: n, server_ms: Math.round(performance.now() - t0) }, 200, { 'cache-control': 'no-store' }); });
   app.get('/api/diag/sample', (c) => {  // one real offer with local photos: URLs of each photo size, to time real image fetches

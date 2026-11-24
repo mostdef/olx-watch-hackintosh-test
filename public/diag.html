@@ -1,73 +1,89 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#070a10"><title>olx·watch network test</title>
-<style>:root{color-scheme:dark}body{margin:0;background:#070a10;color:#e6ecf7;font:15px/1.5 -apple-system,system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px 40px}h1{font-size:20px;margin:0 0 6px}h2{font-size:14px;color:#8393ad;margin:18px 0 4px;text-transform:uppercase;letter-spacing:.06em;font-weight:600}code,.m{font-family:ui-monospace,Menlo,monospace}
-.r{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #1c2536}.r .m{text-align:right;font-size:13px}.ok{color:#7dffb2}.bad{color:#ff6b81}.wait{color:#ffc46b}.mut{color:#8393ad}
-button{font:600 16px -apple-system,system-ui,sans-serif;color:#5ee0ff;background:rgba(94,224,255,.12);border:1px solid rgba(94,224,255,.5);border-radius:12px;padding:13px 16px;margin:8px 8px 0 0;min-height:48px}button.big{display:block;width:100%;margin:10px 0 0;padding:16px}button[disabled]{opacity:.45}
-pre{white-space:pre-wrap;word-break:break-word;font-size:12px;color:#c5d0e4;background:#0d121b;border:1px solid #1c2536;border-radius:10px;padding:10px}</style></head><body>
-<h1>Network test</h1><div id="lite" class="mut" style="margin-bottom:6px"></div><p class="mut" style="margin:0 0 8px">Takes about 20 seconds. First choose where you are right now, then wait for it to finish and tap <b>Copy result</b>. Run it once on Wi-Fi and once on mobile data (same link) and send both.</p>
-<div id="pick"><button class="big" data-net="wifi">I'm on Wi-Fi — run test</button><button class="big" data-net="mobile">I'm on mobile data — run test</button></div>
-<div id="rows"></div><div id="act" hidden><button id="cp">Copy result</button><button id="again">Run again</button></div><pre id="info" hidden></pre><p><a href="/" style="color:#5ee0ff">← back to the app</a></p>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>olx·watch network test</title>
+<style>body{margin:0;padding:16px 14px 60px;background:#070a10;color:#e6ecf7;font:15px/1.45 -apple-system,system-ui,sans-serif}h1{font-size:19px;margin:0 0 4px}h2{font-size:12px;margin:18px 0 4px;color:#8393ad;text-transform:uppercase;letter-spacing:.06em}
+.mut{color:#8393ad}.row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid #1c2536;font-size:13.5px}.row b{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}.ok{color:#7dffb2}.bad{color:#ff6b81}.wait{color:#ffc46b}
+button{font:600 16px -apple-system,system-ui,sans-serif;color:#5ee0ff;background:#12303f;border:1px solid #2a7a96;border-radius:12px;padding:12px 16px;margin:6px 6px 0 0}button.big{display:block;width:100%;padding:16px;margin:10px 0 0}button:disabled{opacity:.5}
+pre{white-space:pre-wrap;word-break:break-word;font-size:11.5px;color:#c5d0e4;background:#0d121b;border:1px solid #1c2536;border-radius:10px;padding:10px;max-height:300px;overflow:auto}#cd{font:700 34px ui-monospace,monospace;color:#ffc46b;text-align:center;margin:10px 0}
+a{color:#5ee0ff}</style></head><body>
+<h1>Network test</h1><div id="where" class="mut" style="margin-bottom:8px"></div>
+<p class="mut" style="margin:0 0 4px">Part 1 takes ~15 s. Part 2 measures the first request after 10, 30 and 60 s of silence (~2 min): <b style="color:#e6ecf7">keep this page open and the screen on</b> (touch the screen now and then). Results are saved on the Mac automatically.</p>
+<div id="pick"><button class="big" data-net="wifi">I'm on Wi-Fi — start</button><button class="big" data-net="mobile">I'm on mobile data — start</button></div>
+<div id="cd" hidden></div><div id="rows"></div>
+<div id="act" hidden><button id="cp">Copy result</button><button id="skip" hidden>Skip the idle part</button><button id="again" hidden>Run again</button></div><pre id="info" hidden></pre>
+<p id="links" class="mut" style="font-size:13px"></p><p><a href="/">← back to the app</a></p>
 <script>
 (function(){
-var NET=null,R={},L=[],rows=document.getElementById('rows'),LITE=location.port==='4748';
+var $=function(i){return document.getElementById(i)},rows=$('rows'),P=performance,T0=Date.now();
+try{P.setResourceTimingBufferSize(900)}catch(_){}
+var ORIGIN=location.protocol==='https:'?'serve':/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)?'ip':'name';
+var ls=function(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(_){return null}};
+var lastAct=+ls('olxw.lastact')||0,IDLE=lastAct?T0-lastAct:null;ls('olxw.lastact',String(T0));
+var R={kind:'diag',v:2,id:Math.random().toString(36).slice(2,10),origin:ORIGIN,host:location.host,proto:location.protocol,idle:IDLE,standalone:!!(navigator.standalone||matchMedia('(display-mode: standalone)').matches),sw0:!!(navigator.serviceWorker&&navigator.serviceWorker.controller),t0:T0,steps:{}},L=[],seq=0,stop=false;
+$('where').textContent='This page: '+location.protocol+'//'+location.host+' ('+(ORIGIN==='serve'?'HTTPS through tailscale serve':ORIGIN==='ip'?'plain HTTP, tailnet IP, no DNS':'plain HTTP, MagicDNS name')+')';
+function r1(x){return x==null||isNaN(x)?null:Math.round(x*10)/10}
 function sec(t){var h=document.createElement('h2');h.textContent=t;rows.appendChild(h)}
-function row(l,v,c){var d=document.createElement('div');d.className='r';var a=document.createElement('span');a.textContent=l;var b=document.createElement('span');b.className='m '+(c||'');b.textContent=v;d.appendChild(a);d.appendChild(b);rows.appendChild(d);return b}
-function set(el,v,c){el.textContent=v;el.className='m '+(c||'')}
-function line(s){L.push(s)}
-var u=function(p){return p+(p.indexOf('?')>0?'&':'?')+'n='+Date.now()+Math.random().toString(36).slice(2,6)};
-var med=function(a){if(!a.length)return null;var s=a.slice().sort(function(x,y){return x-y});return s[Math.floor(s.length/2)]};
-var r1=function(x){return x==null?null:Math.round(x*10)/10};
-async function timed(url,init,limit){var url2=u(url),t0=performance.now(),ctl=new AbortController(),to=setTimeout(function(){ctl.abort()},limit||15000);init=Object.assign({cache:'no-store',signal:ctl.signal},init||{});
-  try{var r=await fetch(url2,init);var b=await r.arrayBuffer();clearTimeout(to);var ms=performance.now()-t0;var e=performance.getEntriesByType('resource').filter(function(x){return x.name.indexOf(url2.split('n=')[1])>0}).pop();
-    return {ok:r.ok,status:r.status,ms:ms,bytes:b.byteLength,enc:e&&e.encodedBodySize,e:e,r:r}}
-  catch(err){clearTimeout(to);return {ok:false,ms:performance.now()-t0,err:err.name==='AbortError'?'stalled >'+((limit||15000)/1000)+'s':err.message}}}
-var mbps=function(bytes,ms){return ms>0?bytes*8/ms/1000:null};
-async function run(net){
-  NET=net;R={kind:'test',network:net};L=[];rows.innerHTML='';document.getElementById('pick').hidden=true;document.getElementById('act').hidden=true;var info=document.getElementById('info');info.hidden=true;var fails=0;
-  var n=navigator;line('olx·watch network test · '+new Date().toISOString());line('network (tapped by owner): '+(net==='wifi'?'Wi-Fi':'MOBILE DATA'));line('transport: '+(LITE?'PLAIN HTTP straight over the Tailscale address (no TLS, no HTTP/2, no tailscale serve)':'HTTPS via tailscale serve (TLS + HTTP/2)'));line('url: '+location.origin);line('ua: '+n.userAgent);line('standalone: '+(n.standalone===true||matchMedia('(display-mode: standalone)').matches)+' · sw: '+(n.serviceWorker&&n.serviceWorker.controller?'controlling':'no'));
-  var c=n.connection;if(c)line('connection api: '+(c.effectiveType||'?')+' type='+(c.type||'?')+' downlink='+(c.downlink||'?')+' rtt='+(c.rtt||'?'));
-  // 1 RTT
-  sec('Latency (10 tiny requests)');var el=row('round trip','running…','wait');var rt=[],tt=[],cold=null;
-  for(var i=0;i<10;i++){var x=await timed('/api/diag/ping',{},8000);if(!x.ok&&x.status!==204){fails++;continue}rt.push(x.ms);if(x.e){if(i===0)cold={connect:x.e.connectEnd-x.e.connectStart,tls:x.e.secureConnectionStart>0?x.e.connectEnd-x.e.secureConnectionStart:0,proto:x.e.nextHopProtocol};tt.push(x.e.responseStart-x.e.requestStart)}}
-  if(rt.length){var mn=Math.min.apply(null,rt),mx=Math.max.apply(null,rt),md=med(rt),jit=0;for(var j=1;j<rt.length;j++)jit+=Math.abs(rt[j]-rt[j-1]);jit/=Math.max(1,rt.length-1);
-    R.rtt_min=r1(mn);R.rtt_med=r1(md);R.rtt_max=r1(mx);R.rtt_jitter=r1(jit);if(tt.length)R.ttfb_med=r1(med(tt));if(cold){R.connect_ms=r1(cold.connect);R.tls_ms=r1(cold.tls);R.protocol=cold.proto}
-    set(el,'min '+r1(mn)+' · median '+r1(md)+' · max '+r1(mx)+' ms · jitter '+r1(jit),md>250?'bad':md>120?'wait':'ok');line('rtt ms: min '+r1(mn)+' median '+r1(md)+' max '+r1(mx)+' jitter '+r1(jit)+' · samples '+rt.map(function(v){return Math.round(v)}).join(','));
-    row('time to first byte (median)',R.ttfb_med!=null?R.ttfb_med+' ms':'n/a','');if(cold){row('first connection (this page)','connect '+r1(cold.connect)+' ms · tls '+r1(cold.tls)+' ms · '+cold.proto,'');line('first connection: connect '+r1(cold.connect)+' tls '+r1(cold.tls)+' proto '+cold.proto)}}
-  else{set(el,'all failed','bad');fails++}
-  // 2 downloads
-  sec('Download');var dl=[['100 KB',100,'dl100_mbps'],['500 KB',500,'dl500_mbps'],['2 MB',2048,'dl2000_mbps']];
-  for(var k=0;k<dl.length;k++){var e2=row(dl[k][0],'running…','wait');var d=await timed('/api/diag/payload?kb='+dl[k][1],{},20000);
-    if(d.ok){var tp=d.e?Math.max(1,d.ms-(d.e.responseStart-d.e.startTime)):d.ms;var g=mbps(d.bytes,tp);R[dl[k][2]]=r1(g);set(e2,Math.round(d.ms)+' ms · '+r1(g)+' Mbit/s',g<1.5?'bad':g<5?'wait':'ok');line('download '+dl[k][0]+': '+Math.round(d.ms)+' ms total, '+r1(g)+' Mbit/s after first byte')}else{fails++;set(e2,'FAIL '+(d.err||'HTTP '+d.status)+' · '+Math.round(d.ms)+' ms','bad');line('download '+dl[k][0]+': FAIL '+(d.err||d.status))}}
-  // 3 upload
-  sec('Upload');var e3=row('100 KB','running…','wait');var up=await timed('/api/diag/echo',{method:'POST',headers:{'content-type':'application/octet-stream'},body:new Uint8Array(100*1024).map(function(_,i){return (i*131+7)&255})},20000);
-  if(up.ok){var g2=mbps(100*1024,up.ms);R.ul100_mbps=r1(g2);set(e3,Math.round(up.ms)+' ms · '+r1(g2)+' Mbit/s',g2<0.5?'bad':'ok');line('upload 100 KB: '+Math.round(up.ms)+' ms ('+r1(g2)+' Mbit/s incl. round trip)')}else{fails++;set(e3,'FAIL '+(up.err||up.status),'bad');line('upload: FAIL '+(up.err||up.status))}
-  // 3b response-size ladder: does a response above some size stall? (1 KB fits one TCP segment, 32 KB needs ~25)
-  sec('Response size ladder (stall check)');var lad=[1,2,4,8,16,32],ls=[],stalled=null;for(var z=0;z<lad.length;z++){var e7=row(lad[z]+' KB','running…','wait');var lx=await timed('/api/diag/payload?kb='+lad[z],{},8000);
-    if(lx.ok){ls.push(lad[z]+'KB='+Math.round(lx.ms)+'ms');set(e7,Math.round(lx.ms)+' ms',lx.ms>1500?'bad':lx.ms>600?'wait':'ok')}else{fails++;if(stalled==null)stalled=lad[z];ls.push(lad[z]+'KB=STALL');set(e7,'STALLED / failed ('+(lx.err||lx.status)+')','bad')}}
-  R.ladder_stall_kb=stalled==null?0:stalled;line('size ladder: '+ls.join(' ')+(stalled!=null?' → first stall at '+stalled+' KB':''));
-  // 4 parallel
-  sec('12 requests at once (stall check)');var e4=row('12 × 5 KB','running…','wait');var t0=performance.now();var ps=await Promise.all(Array.from({length:12},function(){return timed('/api/diag/payload?kb=5',{},15000)}));
-  var pm=ps.filter(function(p){return p.ok}).map(function(p){return p.ms});if(pm.length){R.par12_med_ms=r1(med(pm));R.par12_max_ms=r1(Math.max.apply(null,pm));var stall=Math.max.apply(null,pm)/Math.max(1,med(pm));fails+=12-pm.length;set(e4,'median '+Math.round(med(pm))+' · slowest '+Math.round(Math.max.apply(null,pm))+' ms · all done '+Math.round(performance.now()-t0)+' ms'+(pm.length<12?' · '+(12-pm.length)+' FAILED':''),stall>3||pm.length<12?'bad':'ok');line('parallel 12×5KB: median '+Math.round(med(pm))+' slowest '+Math.round(Math.max.apply(null,pm))+' total '+Math.round(performance.now()-t0)+' ms (slowest/median '+r1(stall)+')')}else{fails++;set(e4,'all failed','bad')}
-  // 5 real photos
-  if(!LITE){sec('Real photos');var smp=null;try{smp=(await (await fetch(u('/api/diag/sample'),{cache:'no-store'})).json()).sample}catch(_){}
-  if(smp){var ph=[['thumb 480 px',smp.thumb,'thumb'],['deck 640 px',smp.deck,'deck'],['medium 900 px',smp.medium,'medium']];for(var q=0;q<ph.length;q++){var e5=row(ph[q][0],'running…','wait');var p=await timed(ph[q][1],{headers:{accept:'image/avif,image/webp,image/*,*/*;q=0.8'}},15000);
-      if(p.ok){R[ph[q][2]+'_ms']=r1(p.ms);R[ph[q][2]+'_kb']=r1((p.enc||p.bytes)/1024);set(e5,Math.round(p.ms)+' ms · '+r1((p.enc||p.bytes)/1024)+' KB',p.ms>1500?'bad':p.ms>600?'wait':'ok');line('photo '+ph[q][0]+': '+Math.round(p.ms)+' ms, '+r1((p.enc||p.bytes)/1024)+' KB')}else{set(e5,p.status===404?'not available yet':'FAIL '+(p.err||p.status),p.status===404?'mut':'bad');line('photo '+ph[q][0]+': '+(p.status||p.err))}}}
-  else row('sample photo','none stored','mut');}
-  // 6 screens (the real boot calls)
-  if(!LITE){sec('App screens (data calls only)');var scr=[['dashboard','/api/overview?range=30d','dash'],['inbox','/api/inbox','inbox']];
-  try{var ib=await (await fetch(u('/api/inbox'),{cache:'no-store'})).json();if(ib.categories&&ib.categories[0])scr.push(['deck (first page)','/api/items/'+ib.categories[0].id+'/deck?sort=new&limit=24','deck'])}catch(_){}
-  for(var s=0;s<scr.length;s++){var e6=row(scr[s][0],'running…','wait');var sc=await timed(scr[s][1],{headers:{'accept-encoding':'gzip, br'}},15000);if(sc.ok){var kb=(sc.enc||sc.bytes)/1024;R[scr[s][2]+'_screen_ms']=r1(sc.ms);R[scr[s][2]+'_screen_kb']=r1(kb);set(e6,Math.round(sc.ms)+' ms · '+r1(kb)+' KB on the wire',sc.ms>1500?'bad':sc.ms>600?'wait':'ok');line('screen data '+scr[s][0]+': '+Math.round(sc.ms)+' ms, '+r1(kb)+' KB')}else{fails++;set(e6,'FAIL '+(sc.err||sc.status),'bad');line('screen data '+scr[s][0]+': FAIL')}}}
-  // 7 timeline of THIS page
-  sec('Page load timeline (this page)');try{var nv=performance.getEntriesByType('navigation')[0];if(nv){R.nav_ttfb_ms=r1(nv.responseStart-nv.requestStart);R.nav_dom_ms=r1(nv.domContentLoadedEventEnd);R.nav_load_ms=r1(nv.loadEventEnd||nv.duration);row('document','dns '+r1(nv.domainLookupEnd-nv.domainLookupStart)+' · connect '+r1(nv.connectEnd-nv.connectStart)+' · ttfb '+r1(nv.responseStart-nv.requestStart)+' · total '+r1(nv.duration)+' ms','');line('page nav: dns '+r1(nv.domainLookupEnd-nv.domainLookupStart)+' connect '+r1(nv.connectEnd-nv.connectStart)+' ttfb '+r1(nv.responseStart-nv.requestStart)+' dom '+r1(nv.domContentLoadedEventEnd)+' load '+r1(nv.duration)+' proto '+nv.nextHopProtocol)}}catch(_){}
-  R.fails=fails;
-  // verdict + send
-  var v=R.rtt_med>250?'HIGH LATENCY (round trip > 250 ms: every request pays this)':R.dl500_mbps!=null&&R.dl500_mbps<1.5?'LOW THROUGHPUT (< 1.5 Mbit/s)':R.par12_max_ms&&R.par12_med_ms&&R.par12_max_ms/R.par12_med_ms>3?'STALLS under parallel load (one slow stream)':fails?'some requests failed':'looks healthy';line('verdict: '+v);sec('Result');row('verdict',v,v==='looks healthy'?'ok':'bad');
-  info.textContent=L.join('\n');info.hidden=false;document.getElementById('act').hidden=false;
-  try{R.note=(LITE?'[plain-http] ':'')+v;await fetch('/api/netlog',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(R)});line('(result also saved on the Mac)');info.textContent=L.join('\n')}catch(_){}
-  try{localStorage.setItem('olxw.netlabel',net+'@'+Date.now())}catch(_){}
+function row(k,v,c){var d=document.createElement('div');d.className='row';d.innerHTML='<span></span><b></b>';d.firstChild.textContent=k;rows.appendChild(d);set(d,v,c);return d}
+function set(d,v,c){d.lastChild.textContent=v;d.lastChild.className=c||''}
+function line(s){L.push(s);$('info').textContent=L.join('\n')}
+function med(a){var s=a.slice().sort(function(x,y){return x-y});return s.length?s[s.length>>1]:null}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
+/* one request with its Resource Timing split: dns / connect / tls / wait-before-send / ttfb / download */
+async function req(path,ms){
+  var u=path+(path.indexOf('?')<0?'?':'&')+'n='+(++seq)+'.'+R.id,abs=new URL(u,location.href).href,ac=new AbortController(),t=setTimeout(function(){ac.abort()},ms||20000),a=P.now(),o={ok:false};
+  try{var r=await fetch(u,{cache:'no-store',signal:ac.signal});var b=await r.arrayBuffer();o.ok=r.ok||r.status===204;o.status=r.status;o.bytes=b.byteLength}catch(e){o.err=ac.signal.aborted?'timeout':'failed'}
+  clearTimeout(t);o.ms=r1(P.now()-a);o.at=Math.round(a);
+  await sleep(0);var e=P.getEntriesByName(abs).pop();
+  if(e){o.dns=r1(e.domainLookupEnd-e.domainLookupStart);o.conn=r1(e.connectEnd-e.connectStart);o.tls=e.secureConnectionStart>0?r1(e.connectEnd-e.secureConnectionStart):0;o.stall=r1(e.requestStart-e.startTime);o.ttfb=r1(e.responseStart-e.requestStart);o.dl=r1(e.responseEnd-e.responseStart);o.h=e.nextHopProtocol||'';o.newconn=e.connectEnd>e.connectStart?1:0;o.tx=e.transferSize}
+  return o}
+function fmt(o){return o.err?('FAILED ('+o.err+') after '+Math.round(o.ms)+' ms'):Math.round(o.ms)+' ms'+(o.newconn?' [new connection: dns '+o.dns+' + connect '+o.conn+(o.tls?' (tls '+o.tls+')':'')+']':'')+(o.ttfb!=null?' · wait '+Math.round(o.ttfb):'')}
+async function save(final){R.elapsed=Date.now()-T0;R.final=!!final;try{await fetch('/api/timing',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(R),keepalive:true})}catch(_){}}
+
+async function part1(){
+  var n=P.getEntriesByType('navigation')[0];
+  if(n){R.nav={type:n.type,dns:r1(n.domainLookupEnd-n.domainLookupStart),conn:r1(n.connectEnd-n.connectStart),tls:n.secureConnectionStart>0?r1(n.connectEnd-n.secureConnectionStart):0,ttfb:r1(n.responseStart-n.requestStart),resp:r1(n.responseStart),end:r1(n.responseEnd),dcl:r1(n.domContentLoadedEventEnd),h:n.nextHopProtocol,tx:n.transferSize,worker:n.workerStart>0?1:0};
+    sec('This page load');row('idle before opening',IDLE==null?'first visit':Math.round(IDLE/1000)+' s','');row('page arrived after',Math.round(n.responseStart)+' ms'+(n.connectEnd>n.connectStart?' (dns '+R.nav.dns+' · connect '+R.nav.conn+' · tls '+R.nav.tls+' · wait '+R.nav.ttfb+')':' (reused connection or cache)'),n.responseStart>1500?'bad':'ok');
+    line('PAGE '+ORIGIN+' '+(n.nextHopProtocol||'?')+' idle_before='+(IDLE==null?'none':Math.round(IDLE/1000)+'s')+' arrived='+Math.round(n.responseStart)+'ms dns='+R.nav.dns+' connect='+R.nav.conn+' tls='+R.nav.tls+' wait='+R.nav.ttfb+(R.nav.worker?' (service worker)':''))}
+  // 1. sequential tiny requests: the first one vs the warm ones
+  sec('Small requests, one after another');var el=row('12 requests','running…','wait'),a=[];
+  for(var i=0;i<12;i++){a.push(await req('/api/diag/ping',15000))}
+  R.steps.seq=a;var okk=a.filter(function(x){return x.ok}).map(function(x){return x.ms}),warm=okk.slice(1);
+  set(el,'first '+fmt(a[0])+' · then median '+Math.round(med(warm)||0)+' · max '+Math.round(Math.max.apply(null,warm.concat([0])))+' ms',a.some(function(x){return !x.ok})?'bad':(med(warm)>300?'wait':'ok'));
+  line('SEQ first='+Math.round(a[0].ms)+' rest='+a.slice(1).map(function(x){return x.ok?Math.round(x.ms):'X'}).join(',')+' proto='+(a[0].h||'?')+' newconn='+a.map(function(x){return x.newconn||0}).join(''));
+  // 2. size ladder
+  sec('Downloads by size');var sizes=[1,2,4,8,16,32,128,1024],dl=[];
+  for(var j=0;j<sizes.length;j++){var e2=row(sizes[j]>=1024?'1 MB':sizes[j]+' KB','…','wait'),x=await req('/api/diag/payload?kb='+sizes[j],30000);x.kb=sizes[j];dl.push(x);
+    var mb=x.ok&&x.ms>0?r1(sizes[j]*8/1024/(x.ms/1000)):null;x.mbps=mb;set(e2,x.ok?Math.round(x.ms)+' ms'+(sizes[j]>=128?' · '+mb+' Mbit/s':'')+' (wait '+Math.round(x.ttfb)+' + body '+Math.round(x.dl)+')':'FAILED ('+x.err+') after '+Math.round(x.ms)+' ms',x.ok?(x.ms>3000?'bad':'ok'):'bad');if(stop)break}
+  R.steps.sizes=dl;line('SIZES '+dl.map(function(x){return x.kb+'KB='+(x.ok?Math.round(x.ms):'X')}).join(' ')+' | 1MB='+(dl[7]&&dl[7].mbps!=null?dl[7].mbps+'Mbit/s':'?'));
+  // 3. 20 small requests at once
+  sec('20 small requests at once');var e3=row('parallel','running…','wait'),t=P.now(),pa=await Promise.all(Array.from({length:20},function(){return req('/api/diag/payload?kb=2',20000)})),wall=P.now()-t;
+  var pm=pa.filter(function(x){return x.ok}).map(function(x){return x.ms});R.steps.par={wall:r1(wall),reqs:pa};
+  set(e3,'all done in '+Math.round(wall)+' ms · median '+Math.round(med(pm)||0)+' · slowest '+Math.round(Math.max.apply(null,pm.concat([0])))+' ms · failed '+(20-pm.length)+' · new connections '+pa.filter(function(x){return x.newconn}).length,pm.length<20||wall>3000?'bad':'ok');
+  line('PAR20 wall='+Math.round(wall)+' median='+Math.round(med(pm)||0)+' max='+Math.round(Math.max.apply(null,pm.concat([0])))+' failed='+(20-pm.length)+' newconn='+pa.filter(function(x){return x.newconn}).length);
+  // 4. upload
+  var up=P.now(),uok=false;try{var ur=await fetch('/api/diag/echo',{method:'POST',body:new Uint8Array(100*1024)});uok=ur.ok;await ur.text()}catch(_){ }R.steps.up100={ok:uok,ms:r1(P.now()-up)};
+  sec('Upload');row('100 KB',uok?Math.round(P.now()-up)+' ms':'FAILED',uok?'ok':'bad');line('UP100='+(uok?Math.round(P.now()-up):'X'));
+  await save(false);
 }
+/* first request after N seconds of complete silence from this page (no keep-alive of any kind) */
+async function idle(secs){
+  var e=row('after '+secs+' s of silence','waiting…','wait'),t=Date.now(),cd=$('cd');cd.hidden=false;
+  while(Date.now()-t<secs*1000&&!stop){cd.textContent=Math.ceil((secs*1000-(Date.now()-t))/1000)+' s';await sleep(250)}
+  cd.hidden=true;if(stop){set(e,'skipped','');return}
+  var waited=Date.now()-t,hidden=document.hidden,a=await req('/api/diag/ping',30000),b=await req('/api/diag/ping',15000),c=await req('/api/diag/ping',15000);
+  var o={secs:secs,waited:waited,frozen:waited>secs*1000+3000?1:0,hidden:hidden?1:0,first:a,next:[b,c]};R.steps.idle.push(o);
+  set(e,'first '+fmt(a)+' · then '+Math.round(b.ms)+', '+Math.round(c.ms)+' ms'+(o.frozen?' (page was suspended!)':''),!a.ok||a.ms>Math.max(600,b.ms*4)?'bad':'ok');
+  line('IDLE'+secs+' first='+(a.ok?Math.round(a.ms):'X:'+a.err+'@'+Math.round(a.ms))+' (dns '+a.dns+' conn '+a.conn+' tls '+a.tls+' stall '+a.stall+' wait '+a.ttfb+' new='+(a.newconn||0)+') next='+Math.round(b.ms)+','+Math.round(c.ms)+(o.frozen?' FROZEN waited='+Math.round(waited/1000)+'s':''));
+  await save(false)}
+async function run(net){
+  R.net=net;ls('olxw.netlabel',net+'@'+Date.now());$('pick').hidden=true;$('info').hidden=false;$('act').hidden=false;$('skip').hidden=false;
+  line('olx·watch network test v2 · '+new Date().toISOString()+' · '+net+' · '+location.protocol+'//'+location.host);line(navigator.userAgent);
+  var lock=null;try{if(navigator.wakeLock)lock=await navigator.wakeLock.request('screen')}catch(_){ }R.wakelock=lock?1:0;
+  await part1();
+  if(!stop){sec('First request after silence');R.steps.idle=[];var S=[10,30,60];for(var i=0;i<S.length&&!stop;i++)await idle(S[i])}
+  try{lock&&lock.release()}catch(_){ }
+  $('skip').hidden=true;$('again').hidden=false;sec('Done');row('saved on the Mac','yes — you can also tap Copy result','ok');line('END elapsed='+Math.round((Date.now()-T0)/1000)+'s');await save(true)}
 document.querySelectorAll('[data-net]').forEach(function(b){b.onclick=function(){run(b.dataset.net)}});
-document.getElementById('again').onclick=function(){document.getElementById('pick').hidden=false;document.getElementById('act').hidden=true;rows.innerHTML='';document.getElementById('info').hidden=true};
-document.getElementById('cp').onclick=function(){var t=document.getElementById('info').textContent;try{navigator.clipboard.writeText(t).then(function(){document.getElementById('cp').textContent='Copied ✓'},function(){sel()})}catch(_){sel()}function sel(){var r=document.createRange();r.selectNodeContents(document.getElementById('info'));var s=getSelection();s.removeAllRanges();s.addRange(r);document.getElementById('cp').textContent='Selected — tap Copy'}};
-var a=location.search.match(/auto=(wifi|mobile)/);if(a)run(a[1]);
+$('skip').onclick=function(){stop=true};$('again').onclick=function(){location.reload()};
+$('cp').onclick=function(){var t=$('info').textContent;function sel(){var r=document.createRange();r.selectNodeContents($('info'));var s=getSelection();s.removeAllRanges();s.addRange(r);$('cp').textContent='Selected — tap Copy'}try{navigator.clipboard.writeText(t).then(function(){$('cp').textContent='Copied ✓'},sel)}catch(_){sel()}};
+fetch('/api/diag/doors',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(!d||!d.doors||!d.doors.length)return;$('links').innerHTML='Run this test once on each address (same network): '+d.doors.map(function(u,i){return '<br>'+'abc'[i]+') <a href="'+u+'/diag.html">'+u+'/diag.html</a>'}).join('')}).catch(function(){});
 })();
 </script></body></html>

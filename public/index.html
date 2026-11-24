@@ -16,6 +16,55 @@ setInterval(function(){if(ui())return;var s=Math.round((Date.now()-t0)/1000);if(
 addEventListener('load',function(){try{sessionStorage.removeItem('olxw.retry')}catch(e){}});
 })();
 </script>
+<script>
+/* Load telemetry ("why is it slow on my phone"): runs before anything else and does not need app.js, so a load that never finishes is reported too.
+   Sends timings only (Navigation/Resource Timing, boot milestones, idle time before this open) to /api/timing. See src/timing.ts. */
+(function(){try{
+var P=performance,T0=Date.now(),D=document,N=navigator;
+var ls=function(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
+try{P.setResourceTimingBufferSize(1500)}catch(e){}
+var R=window.__rum={id:Math.random().toString(36).slice(2,10),m:{},lag:[],long:[],n:0,mark:function(k){if(!(k in R.m))R.m[k]=Math.round(P.now())}};
+var last=+ls('olxw.lastact')||0;R.idle=last?T0-last:null;                      // how long the app had been closed/idle before this open
+var act=function(){if(!D.hidden)ls('olxw.lastact',String(Date.now()))};act();setInterval(act,5000);
+R.sw0=!!(N.serviceWorker&&N.serviceWorker.controller);R.vis0=D.visibilityState;
+var lt=P.now(),li=setInterval(function(){var n=P.now();if(n-lt>300&&!D.hidden&&R.lag.length<25)R.lag.push([Math.round(lt),Math.round(n-lt)]);lt=n;if(n>30000)clearInterval(li)},100);   // main-thread gaps (Safari has no longtask)
+var ob=function(t,f){try{new PerformanceObserver(function(l){l.getEntries().forEach(f)}).observe({type:t,buffered:true})}catch(e){}};
+ob('paint',function(e){R.m[e.name==='first-contentful-paint'?'fcp':'fp']=Math.round(e.startTime)});
+ob('largest-contentful-paint',function(e){R.m.lcp=Math.round(e.startTime)});
+ob('longtask',function(e){if(R.long.length<25)R.long.push([Math.round(e.startTime),Math.round(e.duration)])});
+D.addEventListener('load',function(e){var t=e.target;if(t&&t.tagName==='IMG'&&/\/(thumbs|photos|archive)\/|olxcdn/.test(t.currentSrc||t.src||''))R.mark('photo')},true);
+D.addEventListener('DOMContentLoaded',function(){R.mark('dcl')});addEventListener('load',function(){R.mark('load')});
+var r1=function(x){return x>0?Math.round(x):0};
+function swlog(){return new Promise(function(res){var c=N.serviceWorker&&N.serviceWorker.controller;if(!c)return res(null);var ch=new MessageChannel(),t=setTimeout(function(){res({timeout:1})},400);ch.port1.onmessage=function(e){clearTimeout(t);res(e.data)};try{c.postMessage({type:'rum'},[ch.port2])}catch(e){res(null)}})}
+function snap(kind){
+  var n=P.getEntriesByType('navigation')[0],net=(ls('olxw.netlabel')||'').split('@');
+  var o={v:1,kind:kind,id:R.id,seq:++R.n,t0:Math.round(P.timeOrigin||T0),now:Math.round(P.now()),idle:R.idle,sw0:R.sw0,sw1:!!(N.serviceWorker&&N.serviceWorker.controller),vis0:R.vis0,vis:D.visibilityState,
+    standalone:!!(N.standalone||matchMedia('(display-mode: standalone)').matches),online:N.onLine,route:(location.hash.replace(/^#\/?/,'').split('/')[0]||'dash'),retry:/[?&]r=\d/.test(location.search)?1:0,
+    net:net[0]||null,net_age:net[1]?Math.round((Date.now()-net[1])/60000):null,m:R.m,lag:R.lag,long:R.long,app:null,resume:R.resume||null};try{o.app=R.appInfo?R.appInfo():null}catch(e){}
+  if(n)o.nav={type:n.type,dns:r1(n.domainLookupEnd-n.domainLookupStart),conn:r1(n.connectEnd-n.connectStart),tls:n.secureConnectionStart>0?r1(n.connectEnd-n.secureConnectionStart):0,req:r1(n.requestStart),ttfb:r1(n.responseStart),end:r1(n.responseEnd),di:r1(n.domInteractive),dcl:r1(n.domContentLoadedEventEnd),load:r1(n.loadEventEnd),h:n.nextHopProtocol||'',tx:n.transferSize,worker:r1(n.workerStart),redir:n.redirectCount};
+  var all=P.getEntriesByType('resource'),from=kind==='resume'&&R.resume?R.resume.at-200:-1;if(from>=0)all=all.filter(function(e){return e.startTime>=from});
+  o.res=(kind==='hide'?all.slice(-70):all.slice(0,70)).map(function(e){var u=e.name;try{var x=new URL(u);u=(x.origin===location.origin?'':x.hostname)+x.pathname}catch(_){}
+    return [u.slice(0,70),e.initiatorType,r1(e.startTime),r1(e.domainLookupEnd-e.domainLookupStart),r1(e.connectEnd-e.connectStart),e.secureConnectionStart>0?r1(e.connectEnd-e.secureConnectionStart):0,r1(e.requestStart-e.startTime),r1(e.responseStart-e.requestStart),r1(e.responseEnd-e.responseStart),r1(e.duration),e.transferSize||0,e.encodedBodySize||0,e.nextHopProtocol||'',r1(e.workerStart),e.renderBlockingStatus||'']});
+  return o}
+var Q='olxw.rumq';
+function pack(o){var body=JSON.stringify(o);if(body.length>38000){o.res=o.res.slice(0,30);o.sw=null;body=JSON.stringify(o)}return body}
+function send(kind,beacon){if(R.n>=40)return;
+  if(beacon){try{N.sendBeacon('/api/timing',new Blob([pack(snap(kind))],{type:'application/json'}))}catch(e){}return}   // leaving the page: synchronous, no waiting
+  return swlog().then(function(sw){var o=snap(kind);o.sw=sw;var body=pack(o);
+  if(kind!=='late')ls(Q,body);                                                   // survives a dead connection: delivered on the next successful open
+  return fetch('/api/timing',{method:'POST',headers:{'content-type':'application/json'},body:body,keepalive:body.length<60000}).then(function(r){if(r.ok&&ls(Q)===body)try{localStorage.removeItem(Q)}catch(e){}})["catch"](function(){})})}
+R.send=send;
+var old=ls(Q);if(old){try{localStorage.removeItem(Q)}catch(e){}try{var j=JSON.parse(old);j.kind=j.kind==='load'?'late':j.kind;j.late=1;j.late_by=T0-(j.t0+j.now);fetch('/api/timing',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(j),keepalive:true})["catch"](function(){ls(Q,old)})}catch(e){}}
+var sentLoad=0;function loadBeacon(){if(sentLoad)return;sentLoad=1;send('load')}
+R.content=function(){R.mark('content');setTimeout(loadBeacon,2500)};              // called by the app when the first view is on screen (+2.5 s so photos are in)
+setTimeout(function(){if(!R.m.app)send('stuck')},6000);                           // the app script has not even started after 6 s: report what we have
+setTimeout(loadBeacon,20000);
+var hidAt=0,rt=0,lastHide=0;
+var hid=function(){if(D.visibilityState==='hidden'){hidAt=Date.now();clearTimeout(rt);if(hidAt-lastHide>20000){lastHide=hidAt;send('hide',true)}}
+  else if(hidAt&&Date.now()-hidAt>=30000){R.resume={gap:Date.now()-hidAt,at:Math.round(P.now())};rt=setTimeout(function(){send('resume')},12000)}};   // the installed app is usually RESUMED, not reloaded: report the first requests after the gap
+D.addEventListener('visibilitychange',hid);addEventListener('pagehide',function(){if(Date.now()-lastHide>20000){lastHide=Date.now();send('hide',true)}});
+}catch(e){}})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070a10">
 <link rel="manifest" href="/manifest.webmanifest">

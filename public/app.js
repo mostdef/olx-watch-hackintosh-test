@@ -7,6 +7,7 @@ const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
 const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
 
 window.__olxw = 1; // tells the inline loader that the app script is running
+const rum = window.__rum ?? { mark() {}, content() {} }; rum.mark('app');   // load telemetry (inline in index.html): app script started
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -49,19 +50,6 @@ const queue = createQueue({
   },
 });
 let lastDecisionAt = 0; { const enq = queue.enqueue; queue.enqueue = (d) => { lastDecisionAt = Date.now(); return enq(d); }; }
-/* in-use network report: when the app goes to the background, send a small summary of how slow the real API/image calls were (compare Wi-Fi vs mobile later in Settings → Network) */
-let lastNetReport = 0;
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden || Date.now() - lastNetReport < 120000) return;
-  try {
-    const api2 = perfLog.filter((x) => x.k === 'api' && !x.err).map((x) => x.ms).sort((a, b) => a - b); if (api2.length < 5) return;
-    const imgs = performance.getEntriesByType('resource').filter((r) => /\/thumbs\//.test(r.name) && r.transferSize > 0).map((r) => r.duration).sort((a, b) => a - b);
-    let label = 'unknown'; try { const [l, t] = (localStorage.getItem('olxw.netlabel') || '').split('@'); if (l && Date.now() - Number(t) < 2 * 3600e3) label = l; } catch { /* optional */ }
-    const q = (a, f) => (a.length ? Math.round(a[Math.min(a.length - 1, Math.floor(a.length * f))]) : undefined);
-    navigator.sendBeacon?.('/api/netlog', new Blob([JSON.stringify({ kind: 'session', network: label, api_med_ms: q(api2, 0.5), api_p90_ms: q(api2, 0.9), api_n: api2.length, img_med_ms: q(imgs, 0.5), img_n: imgs.length })], { type: 'application/json' }));
-    lastNetReport = Date.now(); perfLog.length = 0;
-  } catch { /* diagnostics only */ }
-});
 addEventListener('online', () => queue.retryNow()); document.addEventListener('visibilitychange', () => { if (!document.hidden) queue.resume(); });
 const bumpCounts = (c, fromTab, to) => {
   const dec = { pending: 'pending', approved: 'active_approved', rejected: 'rejected', removed: 'removed', scope: 'out_of_scope' }[fromTab]; if (dec && c[dec] > 0) c[dec]--;
@@ -70,6 +58,7 @@ const bumpCounts = (c, fromTab, to) => {
 
 const perfLog = []; // last API calls + route loads, shown in Settings so a slow phone can be diagnosed
 const perfNote = (e) => { perfLog.push({ t: Date.now(), ...e }); if (perfLog.length > 60) perfLog.shift(); };
+rum.appInfo = () => ({ log: perfLog.slice(-40).map((x) => [x.k, String(x.path || '').replace(/\d{4,}/g, ':id').slice(0, 40), x.ms, x.err || x.status || 0, Math.round(x.t - (performance.timeOrigin || 0))]), queue: queue.state().pending });
 /* Every request has a deadline: a stalled mobile connection must end in a visible, retryable error — never in an endless skeleton.
    Reads get one automatic retry. Errors carry .kind: 'timeout' | 'offline' | 'http'. Limits are overridable (tests): localStorage olxw.apicfg = {"read":ms,"write":ms}. */
 const API_CFG = { read: 12000, write: 20000, retryDelay: 400, slowAfter: 4000, ...(() => { try { return JSON.parse(localStorage.getItem('olxw.apicfg') || '{}'); } catch { return {}; } })() };
@@ -105,7 +94,7 @@ async function api(path, opts = {}) {
       await new Promise((r) => setTimeout(r, API_CFG.retryDelay));
     }
   }
-  const { r, text } = got;
+  const { r, text } = got; rum.mark('api');
   perfNote({ k: 'api', path: path.split('?')[0], ms: Math.round(performance.now() - t0), status: r.status, sw: !!navigator.serviceWorker?.controller });
   let j = {}; try { j = text ? JSON.parse(text) : {}; } catch { /* non-JSON body */ }
   if (!r.ok && r.status !== 202) throw Object.assign(new Error(j.error || j.reason || r.statusText || 'HTTP ' + r.status), { status: r.status, body: j, kind: 'http' });
@@ -660,7 +649,9 @@ async function viewSettings() {
     <div class="panel"><h2>Install on iPhone</h2><ol><li>Open this address in <b>Safari</b> (over Tailscale).</li><li>Tap <b>Share</b> <span class="mono">⎙</span> → <b>Add to Home Screen</b> → Add.</li><li>Open olx·watch from the new Home Screen icon (not from Safari).</li><li>Come back to Settings → <b>Enable notifications</b> and allow.</li></ol>
       <div class="state ${isStandalone() ? 'ok' : 'warn'}"><i></i>${isStandalone() ? 'Running as installed app' : 'Running in the browser'}</div></div>
     <div class="panel"><h2>Archive &amp; backups</h2><div id="s-arch">${wait}</div></div>
-    <div class="panel"><h2>Network</h2><div class="muted" style="font-size:12.5px;margin-bottom:8px">Run the 20-second test on Wi-Fi and on mobile data and send me both results.</div><a class="btn sm primary" href="/diag.html">Run network test</a><div id="netlog" class="muted" style="font-size:12.5px;margin-top:10px;line-height:1.7">loading last results…</div></div>
+    <div class="panel"><h2>Speed diagnosis</h2><div class="muted" style="font-size:12.5px;margin-bottom:8px">This phone reports how long each open really took (timings only, saved on your Mac). Tell it which network you are on right now:</div>
+      <div class="row" id="s-net"></div><div class="row" style="margin-top:10px"><a class="btn sm" href="/diag.html">Run network test</a><button type="button" class="btn sm" id="tm-copy">Copy timings</button></div>
+      <div id="s-timing" class="muted" style="font-size:12px;margin-top:10px;line-height:1.6;overflow-x:auto">loading…</div></div>
     <div class="panel"><h2>Speed on this device</h2><div id="speed" class="muted" style="font-size:12.5px">measuring…</div><button class="btn sm" id="speed-copy" style="margin-top:10px">Copy report</button></div>
     <div class="panel"><h2>Email</h2><div id="s-mail">${wait}</div></div></div>`;
   const ok = (x) => x && !x.error;
@@ -706,12 +697,19 @@ async function viewSettings() {
     catch (e) { lastErr = e; if (sum) for (const k of Object.keys(sum)) if (sum[k]?.error) delete sum[k]; }
     loading = false; draw();
   };
-  const netlog = () => api('/netlog?n=6').then((rows) => { const e = $('#netlog'); if (!e) return; const f = (v, u = '') => (v == null ? '–' : v + u); e.innerHTML = rows.length ? rows.map((r) => `${esc(ago(r.at))} · ${r.network === 'wifi' ? 'Wi-Fi' : r.network === 'mobile' ? 'mobile' : '?'} · ${r.kind === 'session' ? `in use: api median ${f(r.api_med_ms, ' ms')} p90 ${f(r.api_p90_ms, ' ms')} (${f(r.api_n)})` : `rtt ${f(r.rtt_med, ' ms')} · 500 KB ${f(r.dl500_mbps, ' Mbit/s')} · 12× par. slowest ${f(r.par12_max_ms, ' ms')} · ${esc(r.note || '')}`}`).join('<br>') : 'no results yet'; })
-    .catch((er) => { const e = $('#netlog'); if (e) { e.innerHTML = `last results unavailable (${esc(errKind(er))}) <button type="button" class="btn sm" id="netlog-retry">Retry</button>`; $('#netlog-retry').onclick = () => { e.textContent = 'loading last results…'; netlog(); }; } });
+  const netLabel = () => { const [l, t] = (store.get('netlabel', '') || '').split('@'); return l && Date.now() - Number(t) < 12 * 3600e3 ? l : null; };   // a label older than 12 h is not trusted
+  const drawNet = () => { const e = $('#s-net'); if (!e) return; const cur = netLabel(); e.innerHTML = [['wifi', 'Wi-Fi'], ['mobile', 'Mobile data']].map(([k, l]) => `<button type="button" class="btn sm ${cur === k ? 'primary' : ''}" data-net="${k}">${cur === k ? '✓ ' : ''}${l}</button>`).join(''); };
+  const timing = () => api('/timing/summary').then((t) => { const e = $('#s-timing'); if (!e) return; const f = (x) => (x ? `${Math.round(x.p50)} / ${Math.round(x.p90)} / ${Math.round(x.max)}` : '–');
+    e._text = [`real opens recorded: ${t.total} (cold = first open after ≥ ${t.cold_idle_ms / 60000} min idle) — ms: median / p90 / max`, ...t.groups.map((g) => `${g.key} · n=${g.n}${g.stuck ? ` · ${g.stuck} never finished` : ''} · first byte ${f(g.ttfb)} · app ${f(g.app)} · content ${f(g.content)} · photo ${f(g.photo)}`),
+      ...t.recent.slice(0, 8).map((r) => `${r.at.slice(11, 19)}Z ${r.kind} ${r.origin} ${r.network}/${r.path} idle ${r.idle_ms == null ? '?' : Math.round(r.idle_ms / 1000) + ' s'} sw ${r.sw} ${r.route}: byte ${r.ttfb ?? '–'} app ${r.app ?? '–'} api ${r.api ?? '–'} content ${r.content ?? '–'} photo ${r.photo ?? '–'}`)].join('\n');
+    e.innerHTML = t.total ? `<b>median / p90 / max, ms since the app was opened</b><br>` + t.groups.map((g) => `${esc(g.key)} · ${g.n}×${g.stuck ? ` · <span style="color:var(--red)">${g.stuck} never finished</span>` : ''}<br>&nbsp;&nbsp;content ${f(g.content)} · first byte ${f(g.ttfb)} · photo ${f(g.photo)}`).join('<br>') : 'no opens recorded yet'; })
+    .catch((er) => { const e = $('#s-timing'); if (e) { e.innerHTML = `timings unavailable (${esc(errKind(er))}) <button type="button" class="btn sm" id="tm-retry">Retry</button>`; $('#tm-retry').onclick = () => { e.textContent = 'loading…'; timing(); }; } });
   // one delegated handler: the panels are redrawn, the listener is not
   $('#sett').addEventListener('click', async (ev) => {
     const b = ev.target.closest('button'); if (!b) return;
     if (b.dataset.retry !== undefined) return load(true);
+    if (b.dataset.net) { store.set('netlabel', b.dataset.net + '@' + Date.now()); drawNet(); return toast(`Marked as ${b.dataset.net === 'wifi' ? 'Wi-Fi' : 'mobile data'} — change it when you switch`); }
+    if (b.id === 'tm-copy') { const t = $('#s-timing')._text || $('#s-timing').innerText; return (navigator.clipboard?.writeText(t) ?? Promise.reject()).then(() => toast('Copied'), () => toast('Copy not available — select the text instead', true)); }
     if (b.id === 'speed-copy') { const t = `olx·watch speed report ${new Date().toISOString()}\n${navigator.userAgent}\n` + ($('#speed')._lines || []).join('\n'); return (navigator.clipboard?.writeText(t) ?? Promise.reject()).then(() => toast('Copied'), () => toast('Copy not available — select the text instead', true)); }
     if (b.id === 'exp-all') { b.disabled = true; $('#exp-out').textContent = 'Exporting…'; try { const r = await api('/export', { method: 'POST', body: { zip: true }, timeout: 120000 }); $('#exp-out').innerHTML = `Done: ${r.offers} offers, ${r.photos} photos<br><code>${esc(r.dir)}</code>${r.zip ? '<br><code>' + esc(r.zip) + '</code>' : ''}<br>Open <b>index.html</b> in that folder (works offline, no server).`; } catch (er) { if ($('#exp-out')) $('#exp-out').textContent = er.message; } b.disabled = false; return; }
     if (b.id === 'bak-now') { b.disabled = true; try { const r = await api('/backup', { method: 'POST', body: {}, timeout: 120000 }); toast(r.ok ? `Backup done (${r.files_copied} new files)` : 'Backup failed: ' + r.error, !r.ok); } catch (er) { toast(er.message, true); } return load(true); }
@@ -723,7 +721,7 @@ async function viewSettings() {
   refreshShell().catch(() => {});                                                           // header status line: independent, never blocks the page
   pushLocal().then((l) => { local = l; draw(); }, () => { local = { k: 'no-sw' }; draw(); });   // device-side push state: no network
   (async () => { try { const keys = await within(window.caches ? caches.keys() : Promise.resolve([]), 3000, 'cache storage'); let n = 0; for (const k of keys) { try { n += (await (await caches.open(k)).keys()).length; } catch {} } cacheInfo = { entries: n, caches: keys.length }; } catch { cacheInfo = { entries: '?', caches: '?' }; } speed(); })();
-  netlog();
+  drawNet(); timing();
   load();   // not awaited: the route is "done" as soon as the frame is on screen
 }
 
@@ -776,6 +774,7 @@ async function viewRoute() {
     $('#retry')?.addEventListener('click', viewRoute);
   }
   perfNote({ k: 'route', path: location.hash.slice(1) || '/', ms: Math.round(performance.now() - tRoute) });
+  if (seq === 1) { if (app.querySelector('.empty-state[data-err]')) rum.mark('error'); rum.content(); }   // first view is on screen (or failed visibly)
   if (!location.hash.includes('/pending') || true) window.scrollTo({ top: 0 });
 }
 addEventListener('hashchange', viewRoute);

@@ -169,6 +169,31 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     return new Response(randomBytes(kb * 1024), { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-encoding': 'identity' } });
   });
 
+  // ---- network test (see /diag.html): tiny ping, upload sink, a real photo sample, and a ring buffer of client-reported measurements ----
+  app.get('/api/diag/ping', (c) => new Response(null, { status: 204, headers: { 'cache-control': 'no-store', 'server-timing': `app;dur=0` } }));
+  app.post('/api/diag/echo', async (c) => { const t0 = performance.now(); const n = (await c.req.arrayBuffer()).byteLength; return c.json({ bytes: n, server_ms: Math.round(performance.now() - t0) }, 200, { 'cache-control': 'no-store' }); });
+  app.get('/api/diag/sample', (c) => {  // one real offer with local photos: URLs of each photo size, to time real image fetches
+    const r = db.prepare(`SELECT photos_local FROM offers WHERE photos_local != '[]' ORDER BY RANDOM() LIMIT 1`).get() as any;
+    const f = r ? (JSON.parse(r.photos_local) as string[])[0] : null; if (!f) return c.json({ sample: null }, 200, { 'cache-control': 'no-store' });
+    const stem = f.replace(/\.[a-z0-9]+$/i, '');
+    return c.json({ sample: { small: `/thumbs/${stem}.s.jpg`, thumb: `/thumbs/${stem}.jpg`, deck: `/thumbs/${stem}.d.jpg`, medium: `/thumbs/${stem}.m.jpg` } }, 200, { 'cache-control': 'no-store' });
+  });
+  const NETLOG_KEY = 'netlog', NETLOG_MAX = 200;
+  const netlog = (): any[] => { try { return JSON.parse((db.prepare('SELECT value v FROM kv WHERE key=?').get(NETLOG_KEY) as any)?.v ?? '[]'); } catch { return []; } };
+  app.get('/api/netlog', (c) => c.json(netlog().slice(-Math.max(1, Math.min(NETLOG_MAX, Number(c.req.query('n')) || 20))).reverse(), 200, { 'cache-control': 'no-store' }));
+  app.post('/api/netlog', async (c) => {
+    const raw = await c.req.text(); if (raw.length > 8000) return c.json({ error: 'too big' }, 413);
+    let b: any; try { b = JSON.parse(raw); } catch { return c.json({ error: 'bad json' }, 400); }
+    const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+    const e: Record<string, any> = { at: nowIso(), kind: b.kind === 'session' ? 'session' : 'test', network: ['wifi', 'mobile', 'unknown'].includes(b.network) ? b.network : 'unknown', ua: String(c.req.header('user-agent') ?? '').slice(0, 120) };
+    for (const k of ['rtt_min', 'rtt_med', 'rtt_max', 'rtt_jitter', 'ttfb_med', 'connect_ms', 'tls_ms', 'dl100_mbps', 'dl500_mbps', 'dl2000_mbps', 'ul100_mbps', 'par12_max_ms', 'par12_med_ms', 'thumb_ms', 'medium_ms', 'thumb_kb', 'medium_kb', 'deck_ms', 'deck_kb', 'api_med_ms', 'api_p90_ms', 'api_n', 'img_med_ms', 'img_n', 'nav_ttfb_ms', 'nav_dom_ms', 'nav_load_ms', 'inbox_screen_ms', 'inbox_screen_kb', 'dash_screen_ms', 'dash_screen_kb', 'deck_screen_ms', 'deck_screen_kb', 'ladder_stall_kb', 'fails']) if (num(b[k]) != null) e[k] = num(b[k]);
+    if (typeof b.protocol === 'string') e.protocol = b.protocol.slice(0, 12);
+    if (typeof b.note === 'string') e.note = b.note.slice(0, 200);
+    const all = netlog(); all.push(e); const keep = all.slice(-NETLOG_MAX);
+    db.prepare('INSERT INTO kv (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(NETLOG_KEY, JSON.stringify(keep));
+    return c.json({ ok: true, n: keep.length });
+  });
+
   // ---- archive: everything approved, kept forever (incl. offers gone from OLX) ----
   app.get('/api/archive/status', (c) => c.json({ ...archiveStats(db), backup: backupStatus(db) }));
   app.get('/api/archive', (c) => {
@@ -511,11 +536,11 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   // small thumbnails for list pages (generated on first request if missing); immutable like the originals
   app.get('/thumbs/*', async (c) => {
     const rel = normalize(decodeURIComponent(c.req.path.replace(/^\/thumbs\//, '')));
-    if (rel.startsWith('..') || !/^[\w-]+\/\d+(\.[ms])?\.jpg$/.test(rel)) return c.text('not found', 404);
-    const size = /\.m\.jpg$/.test(rel) ? 'medium' : /\.s\.jpg$/.test(rel) ? 'small' : 'thumb';
+    if (rel.startsWith('..') || !/^[\w-]+\/\d+(\.[msd])?\.jpg$/.test(rel)) return c.text('not found', 404);
+    const size = /\.m\.jpg$/.test(rel) ? 'medium' : /\.s\.jpg$/.test(rel) ? 'small' : /\.d\.jpg$/.test(rel) ? 'deck' : 'thumb';
     // the stored original may have any extension; find it via the offer's local list
     const row = db.prepare('SELECT photos_local FROM offers WHERE id=?').get(rel.split('/')[0]) as any;
-    const stem = rel.replace(/(\.[ms])?\.jpg$/, '');
+    const stem = rel.replace(/(\.[msd])?\.jpg$/, '');
     const orig = row ? (JSON.parse(row.photos_local) as string[]).find((f) => f.replace(/\.[a-z0-9]+$/i, '') === stem) : null;
     let out = orig ? await ensureThumb(orig, size) : null;
     if (!out) { // the photo store lost it (or never had it): derive from the permanent archive copy

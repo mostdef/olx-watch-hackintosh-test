@@ -13,6 +13,7 @@ import { seedItems } from './seed.ts';
 import { OlxClient } from './olx/client.ts';
 import { createApp } from './api.ts';
 import { startScheduler } from './scheduler.ts';
+import { startDiagLite } from './diaglite.ts';
 
 import { installCrashHandlers, health, resetLag } from './health.ts';
 import { log } from './log.ts';
@@ -45,6 +46,7 @@ const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
     } catch (e) { log('error', 'housekeeping failed', { error: String(e) }); }
     finally { health.counters.repairRunning = false; health.counters.bootStep = 'ready'; }
   }, 3000);
+  if (process.env.OLX_WATCH_NO_DIAG_LISTENER !== '1') startDiagLite(port)?.unref();
   startMail(db, { cfg: mailCfg });
   startPush(db, { cfg: pushCfg });
   // permanent archive of approved offers: backfill what is missing, then retry anything incomplete every few minutes

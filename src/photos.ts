@@ -14,7 +14,8 @@ export const THUMB_DIR = process.env.OLX_WATCH_THUMBS ?? `${DATA_DIR}/thumbs`;
 export const THUMB_WIDTH = 480;
 export const MEDIUM_WIDTH = 900;
 export const SMALL_WIDTH = 160;
-export type ThumbSize = 'thumb' | 'medium' | 'small';
+export const DECK_WIDTH = 640;
+export type ThumbSize = 'thumb' | 'medium' | 'small' | 'deck';
 const MEDIUM_CAP_BYTES = Number(process.env.OLX_WATCH_MEDIUM_CAP_MB ?? 300) * 1e6;
 
 /** Magic-byte check: only real JPEG / PNG / WebP / GIF files are accepted as photos. */
@@ -30,7 +31,7 @@ export function isImageFile(path: string): boolean {
 }
 
 /** `<offer>/<n>.<ext>` (relative to PHOTO_DIR) -> thumbnail path `<offer>/<n>.jpg` under THUMB_DIR */
-export const thumbFile = (rel: string, size: ThumbSize | boolean = 'thumb') => { const sz = size === true ? 'medium' : size === false ? 'thumb' : size; const stem = rel.replace(/\.[a-z0-9]+$/i, ''); return sz === 'medium' ? `${THUMB_DIR}/m/${stem}.jpg` : sz === 'small' ? `${THUMB_DIR}/s/${stem}.jpg` : `${THUMB_DIR}/${stem}.jpg`; };
+export const thumbFile = (rel: string, size: ThumbSize | boolean = 'thumb') => { const sz = size === true ? 'medium' : size === false ? 'thumb' : size; const stem = rel.replace(/\.[a-z0-9]+$/i, ''); return sz === 'medium' ? `${THUMB_DIR}/m/${stem}.jpg` : sz === 'small' ? `${THUMB_DIR}/s/${stem}.jpg` : sz === 'deck' ? `${THUMB_DIR}/d/${stem}.jpg` : `${THUMB_DIR}/${stem}.jpg`; };
 
 const inflight = new Map<string, Promise<string | null>>();
 // at most 2 thumbnails being generated at once, however many requests ask for them
@@ -53,7 +54,7 @@ export function ensureThumb(rel: string, size: ThumbSize | boolean = 'thumb', sr
       if (!existsSync(src) || !isImageFile(src)) return null;
       try {
         const buf = await sharp(await readFile(src)).rotate()
-        .resize({ width: sz === 'medium' ? MEDIUM_WIDTH : sz === 'small' ? SMALL_WIDTH : THUMB_WIDTH, withoutEnlargement: true }).jpeg({ quality: medium ? 74 : sz === 'small' ? 62 : 70, mozjpeg: true, progressive: true }).toBuffer();
+        .resize({ width: sz === 'medium' ? MEDIUM_WIDTH : sz === 'deck' ? DECK_WIDTH : sz === 'small' ? SMALL_WIDTH : THUMB_WIDTH, withoutEnlargement: true }).jpeg({ quality: medium ? 74 : sz === 'small' ? 62 : 70, mozjpeg: true, progressive: true }).toBuffer();
         mkdirSync(dirname(out), { recursive: true });
         writeFileSync(out, buf);
         if (medium && ++mediumWrites % 40 === 0) setImmediate(pruneMedium);

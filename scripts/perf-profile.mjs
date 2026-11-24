@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { makeDevData } from './lib/devdata.mjs';
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const CHECK = process.argv.includes('--check'), NET = arg('--net', '3g'), PORT = 4815, BASE = `http://localhost:${PORT}`, PBASE = 'http://localhost:4816';
-const NETS = { '4g': { latency: 170, down: 9e6 / 8, up: 4e6 / 8 }, '3g': { latency: 150, down: 1.6e6 / 8, up: 0.75e6 / 8 }, 'lte100': { latency: 100, down: 5e6 / 8, up: 2e6 / 8 } };
+const NETS = { '4g': { latency: 170, down: 9e6 / 8, up: 4e6 / 8 }, '3g': { latency: 150, down: 1.6e6 / 8, up: 0.75e6 / 8 }, 'lte100': { latency: 100, down: 5e6 / 8, up: 2e6 / 8 }, 'mobile': { latency: 60, down: 3e6 / 8, up: 1e6 / 8 } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 import { slowProxy } from './slowproxy.mjs';
 import { copyFileSync, mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
@@ -48,6 +48,17 @@ async function scenario(name, hash, { warm = false, settle = 1800, pre = null } 
   if (process.argv.includes('--verbose')) console.log(`  ${name}: ` + j.api.map((x) => `${x.u} ${x.ms}ms ${x.kb}KB${x.sw ? ' sw' : ''}`).join(' | '));
   rows.push({ scenario: name, 'first content ms': j.content, 'interactive ms': j.tti, 'TBT ms': j.tbt, 'long tasks': j.longs, nodes: j.nodes, requests: wreqs, 'wire KB': Math.round(bytes / 1024), 'api calls': j.api.length, 'api KB': +apiKB.toFixed(1), 'slowest api ms': Math.max(0, ...j.api.map((x) => x.ms)), sw: j.sw ? 'yes' : 'no' });
   return j;
+}
+// COLD first visit (no service worker, empty caches) on the throttled network: what the owner sees on the very first open over mobile data
+if (process.argv.includes('--cold')) {
+  await send('Network.clearBrowserCache').catch(() => {}); await send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  const ovc = await (await fetch(BASE + '/api/overview?range=30d')).json(); const fi = ovc.items.filter((i) => i.counts.pending).sort((a, b) => b.counts.pending - a.counts.pending)[0];
+  await scenario('COLD inbox grid', '#/inbox', { settle: 2500 });
+  await send('Network.clearBrowserCache').catch(() => {}); await ev("navigator.serviceWorker.getRegistrations().then(r=>r.forEach(x=>x.unregister())); caches.keys().then(k=>k.forEach(c=>caches.delete(c))); 1"); await sleep(500);
+  await scenario('COLD deck (first card)', `#/inbox/deck/${fi.id}`, { settle: 2500 });
+  await send('Network.clearBrowserCache').catch(() => {}); await ev("navigator.serviceWorker.getRegistrations().then(r=>r.forEach(x=>x.unregister())); caches.keys().then(k=>k.forEach(c=>caches.delete(c))); 1"); await sleep(500);
+  await scenario('COLD item pending tab', `#/item/${fi.id}/pending`, { settle: 2500 });
+  await send('Emulation.setCPUThrottlingRate', { rate: 1 });
 }
 // install the service worker first (unthrottled), then profile on the throttled profile like a returning user
 await send('Page.navigate', { url: PBASE + '/' }); await sleep(9000); // install the service worker via the same origin we will profile (fast: proxy still on, so allow time)

@@ -49,6 +49,19 @@ const queue = createQueue({
   },
 });
 let lastDecisionAt = 0; { const enq = queue.enqueue; queue.enqueue = (d) => { lastDecisionAt = Date.now(); return enq(d); }; }
+/* in-use network report: when the app goes to the background, send a small summary of how slow the real API/image calls were (compare Wi-Fi vs mobile later in Settings → Network) */
+let lastNetReport = 0;
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden || Date.now() - lastNetReport < 120000) return;
+  try {
+    const api2 = perfLog.filter((x) => x.k === 'api' && !x.err).map((x) => x.ms).sort((a, b) => a - b); if (api2.length < 5) return;
+    const imgs = performance.getEntriesByType('resource').filter((r) => /\/thumbs\//.test(r.name) && r.transferSize > 0).map((r) => r.duration).sort((a, b) => a - b);
+    let label = 'unknown'; try { const [l, t] = (localStorage.getItem('olxw.netlabel') || '').split('@'); if (l && Date.now() - Number(t) < 2 * 3600e3) label = l; } catch { /* optional */ }
+    const q = (a, f) => (a.length ? Math.round(a[Math.min(a.length - 1, Math.floor(a.length * f))]) : undefined);
+    navigator.sendBeacon?.('/api/netlog', new Blob([JSON.stringify({ kind: 'session', network: label, api_med_ms: q(api2, 0.5), api_p90_ms: q(api2, 0.9), api_n: api2.length, img_med_ms: q(imgs, 0.5), img_n: imgs.length })], { type: 'application/json' }));
+    lastNetReport = Date.now(); perfLog.length = 0;
+  } catch { /* diagnostics only */ }
+});
 addEventListener('online', () => queue.retryNow()); document.addEventListener('visibilitychange', () => { if (!document.hidden) queue.resume(); });
 const bumpCounts = (c, fromTab, to) => {
   const dec = { pending: 'pending', approved: 'active_approved', rejected: 'rejected', removed: 'removed', scope: 'out_of_scope' }[fromTab]; if (dec && c[dec] > 0) c[dec]--;
@@ -618,6 +631,7 @@ async function viewSettings() {
       <div class="state ${arch.backup?.at ? (arch.backup.ok ? 'ok' : 'bad') : 'warn'}"><i></i>${arch.backup?.at ? `Last backup ${ago(arch.backup.at)} · DB ${(arch.backup.db_bytes / 1e6).toFixed(1)} MB · ${(arch.backup.mirror_bytes / 1e6).toFixed(0)} MB of files${arch.backup.ok ? '' : ' — FAILED: ' + esc(arch.backup.error || '')}` : 'No backup yet (runs daily at 03:15)'}</div>
       <p class="muted" style="margin:.4em 0 10px;font-size:12px">Backup folder: <code>${esc(arch.backup?.dir || '')}</code></p>
       <div class="row"><button class="btn primary" id="exp-all">Export all approved offers</button><button class="btn" id="bak-now">Back up now</button></div><div id="exp-out" class="muted" style="font-size:12.5px;margin-top:8px"></div></div>
+    <div class="panel"><h2>Network</h2><div class="muted" style="font-size:12.5px;margin-bottom:8px">Run the 20-second test on Wi-Fi and on mobile data and send me both results.</div><a class="btn sm primary" href="/diag.html">Run network test</a><div id="netlog" class="muted" style="font-size:12.5px;margin-top:10px;line-height:1.7">loading last results…</div></div>
     <div class="panel"><h2>Speed on this device</h2><div id="speed" class="muted" style="font-size:12.5px">measuring…</div><button class="btn sm" id="speed-copy" style="margin-top:10px">Copy report</button></div>
     <div class="panel"><h2>Email</h2><div class="state ${status.mail.configured ? 'ok' : 'warn'}"><i></i>${status.mail.configured ? 'Configured' : 'Not configured (set RESEND_* in .env)'}</div></div></div>`;
   (async () => {
@@ -631,6 +645,7 @@ async function viewSettings() {
       `screens: ${routes.slice(-6).map((r) => `${r.path.split('/').slice(0, 2).join('/')} ${r.ms} ms`).join(' · ') || '—'}`, `decision queue: ${queue.state().pending} waiting, ${queue.state().sent} synced this session`,
       cc ? `counts: ${cc.consistent ? 'consistent: yes' : 'consistent: NO'} — ${cc.pending} pending (${Object.entries(cc.parts).map(([k, v]) => k + ' ' + v).join(', ')}); ${cc.out_of_scope_not_counted} out of scope not counted` : 'counts: check unavailable', '',
       ...api2.slice(-10).map((x) => `${x.path}  ${x.ms} ms${x.err ? ' (offline)' : ''}${x.status && x.status !== 200 ? ' HTTP ' + x.status : ''}`)];
+    api('/netlog?n=6', { fresh: true }).then((rows) => { const e = $('#netlog'); if (!e) return; const f = (v, u = '') => (v == null ? '–' : v + u); e.innerHTML = rows.length ? rows.map((r) => `${esc(ago ? ago(r.at) : r.at.slice(5, 16))} · ${r.network === 'wifi' ? 'Wi-Fi' : r.network === 'mobile' ? 'mobile' : '?'} · ${r.kind === 'session' ? `in use: api median ${f(r.api_med_ms, ' ms')} p90 ${f(r.api_p90_ms, ' ms')} (${f(r.api_n)})` : `rtt ${f(r.rtt_med, ' ms')} · 500 KB ${f(r.dl500_mbps, ' Mbit/s')} · 12× par. slowest ${f(r.par12_max_ms, ' ms')} · ${esc(r.note || '')}`}`).join('<br>') : 'no results yet'; }).catch(() => { const e = $('#netlog'); if (e) e.textContent = 'unavailable'; });
     const el = $('#speed'); if (el) el.innerHTML = lines.map((l) => esc(l)).join('<br>');
     $('#speed-copy')?.addEventListener('click', () => { const t = `olx·watch speed report ${new Date().toISOString()}\n${navigator.userAgent}\n` + lines.join('\n'); (navigator.clipboard?.writeText(t) ?? Promise.reject()).then(() => toast('Copied'), () => toast('Copy not available — select the text instead', true)); });
   })();

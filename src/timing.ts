@@ -71,6 +71,7 @@ const lastSeen = new Map<string, number>();
 
 export function installTiming(app: Hono, db: DB) {
   db.exec(SCHEMA);
+  for (const col of ['fresh_ms REAL', 'cached INTEGER']) { try { db.exec(`ALTER TABLE client_timing ADD COLUMN ${col}`); } catch { /* already there */ } }   // added after the first release of the table
   const insReq = db.prepare('INSERT INTO request_timing (at, ip, origin, method, path, status, ms, sent_ms, bytes, conn, conn_n, gap_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
   const setLink = db.prepare('UPDATE request_timing SET link=? WHERE id=?');
   let reqInserts = 0, cliInserts = 0;
@@ -97,7 +98,7 @@ export function installTiming(app: Hono, db: DB) {
   });
 
   // ---- beacons from the page ----
-  const insCli = db.prepare('INSERT INTO client_timing (at, nav, kind, origin, network, path, ip, idle_ms, sw, standalone, route, ttfb_ms, fcp_ms, app_ms, api_ms, content_ms, photo_ms, payload) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  const insCli = db.prepare('INSERT INTO client_timing (at, nav, kind, origin, network, path, ip, idle_ms, sw, standalone, route, ttfb_ms, fcp_ms, app_ms, api_ms, content_ms, photo_ms, fresh_ms, cached, payload) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
   app.post('/api/timing', async (c) => {
     const raw = await c.req.text(); if (raw.length > PAYLOAD_MAX) return c.json({ error: 'too big' }, 413);
     let b: any; try { b = JSON.parse(raw); } catch { return c.json({ error: 'bad json' }, 400); }
@@ -109,7 +110,7 @@ export function installTiming(app: Hono, db: DB) {
     const network = ['wifi', 'mobile'].includes(b.net) && !(typeof b.net_age === 'number' && b.net_age > 720) ? b.net : 'unknown';   // a label set more than 12 h ago is not trusted
     b.link = link; b.recv = Date.now(); b.ua = String(c.req.header('user-agent') ?? '').slice(0, 160);
     insCli.run(new Date().toISOString(), str(b.id, 16), kind, originOf((n) => c.req.header(n)), network, link.cls + (link.cls === 'wan' && link.v ? link.v : ''), isLocal(ip) ? 'local' : ip, num(kind === 'resume' ? b.resume?.gap : b.idle), b.sw0 ? 1 : 0, b.standalone ? 1 : 0, str(b.route, 40),
-      num(nav.ttfb), num(m.fcp), num(m.app), num(m.api), num(m.content), num(m.photo), JSON.stringify(b));
+      num(nav.ttfb), num(m.fcp), num(m.app), num(m.api), num(m.content), num(m.photo), num(m.fresh), m.cached ? 1 : 0, JSON.stringify(b));
     if (++cliInserts % 50 === 0) db.prepare('DELETE FROM client_timing WHERE id <= (SELECT MAX(id) FROM client_timing) - ?').run(CLIENT_MAX);
     return c.json({ ok: true });
   });
@@ -147,7 +148,7 @@ export function summarize(list: any[]) {
   const stat = (a: any[], k: string) => { const v = a.map((r) => r[k]).filter((x) => typeof x === 'number').sort((x, y) => x - y); return v.length ? { n: v.length, p50: q(v, 0.5), p90: q(v, 0.9), max: v[v.length - 1] } : null; };
   return {
     total: list.length, cold_idle_ms: COLD_IDLE_MS,
-    groups: [...groups.entries()].map(([key, a]) => ({ key, n: a.length, stuck: a.filter((r) => r.kind !== 'load' || r.app_ms == null).length, ttfb: stat(a, 'ttfb_ms'), fcp: stat(a, 'fcp_ms'), app: stat(a, 'app_ms'), api: stat(a, 'api_ms'), content: stat(a, 'content_ms'), photo: stat(a, 'photo_ms') })).sort((x, y) => x.key.localeCompare(y.key)),
-    recent: list.slice(0, 25).map((r) => ({ at: r.at, kind: r.kind, origin: r.origin, network: r.network, path: r.path, idle_ms: r.idle_ms, sw: r.sw, route: r.route, ttfb: r.ttfb_ms, fcp: r.fcp_ms, app: r.app_ms, api: r.api_ms, content: r.content_ms, photo: r.photo_ms })),
+    groups: [...groups.entries()].map(([key, a]) => ({ key, n: a.length, stuck: a.filter((r) => r.kind !== 'load' || r.app_ms == null).length, ttfb: stat(a, 'ttfb_ms'), fcp: stat(a, 'fcp_ms'), app: stat(a, 'app_ms'), api: stat(a, 'api_ms'), content: stat(a, 'content_ms'), fresh: stat(a, 'fresh_ms'), photo: stat(a, 'photo_ms'), cached: a.filter((r) => r.cached).length })).sort((x, y) => x.key.localeCompare(y.key)),
+    recent: list.slice(0, 25).map((r) => ({ at: r.at, kind: r.kind, origin: r.origin, network: r.network, path: r.path, idle_ms: r.idle_ms, sw: r.sw, route: r.route, ttfb: r.ttfb_ms, fcp: r.fcp_ms, app: r.app_ms, api: r.api_ms, content: r.content_ms, fresh: r.fresh_ms ?? null, cached: r.cached ?? 0, photo: r.photo_ms })),
   };
 }

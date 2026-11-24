@@ -2,13 +2,12 @@
    come from ONE consistent snapshot: the shell is precached atomically per version and served cache-first (instant), a new
    version installs in the background and the page reloads onto it once. Stale-forever and mixed-version bugs are impossible by construction. */
 const VERSION = '__VERSION__';
-const SHELL = `olxw-shell-${VERSION}`, API = `olxw-api-${VERSION}`, IMG = 'olxw-img-v1';
-const SHELL_FILES = ['/', '/app.js', '/queue.js', '/gesture.js', '/suggest.js', '/sorts.js', '/wizard.js', '/chart.js', '/deck.js', '/diag.html', '/style.css', '/manifest.webmanifest', '/offline.html', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
-const IMG_MAX = 150, API_MAX = 40;
-// read-only GETs that may be answered stale-while-revalidate (instant); everything else goes to the network (cache only as an offline fallback)
-// counts must never be stale: only the heavy overview and status are SWR (the app follows up with a live read); inbox/badge/items-lite go to the network first
-const API_SWR = /^\/api\/(overview|status)(\?|$)/;
-const API_FALLBACK = /^\/api\/(overview|status|items(\/\d+)?(\/offers)?|offers\/[^/]+|categories|badge|inbox|items-lite|archive(\/status)?)(\?|$)/;
+const SHELL = `olxw-shell-${VERSION}`, IMG = 'olxw-img-v1';
+// CORE must be complete or the new version is not installed at all (the old worker and its complete snapshot stay in charge and the install is
+// retried later). A half-filled snapshot would make every open fetch the missing files over the network: slow or endless on a bad mobile link.
+const CORE = ['/', '/app.js', '/queue.js', '/gesture.js', '/suggest.js', '/sorts.js', '/wizard.js', '/chart.js', '/deck.js', '/style.css'];
+const EXTRA = ['/manifest.webmanifest', '/offline.html', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];   // nice to have: best effort
+const IMG_MAX = 600;
 // load telemetry: what this worker did for each request (source + time), read by the page for its timing beacon. BOOT tells whether the worker itself was cold-started.
 const BOOT = Date.now(), LOG = [];
 const respond = (e, kind, run) => {
@@ -16,14 +15,19 @@ const respond = (e, kind, run) => {
   e.respondWith(run(ent).then((res) => { ent[4] = Date.now() - t0; ent[5] = res.status; return res; }, (err) => { ent[4] = Date.now() - t0; ent[5] = -1; throw err; }));
 };
 self.addEventListener('message', (e) => { if (e.data?.type === 'rum' && e.ports?.[0]) e.ports[0].postMessage({ boot: BOOT, ver: VERSION, log: LOG.slice(-70) }); });
-const NEVER = /^\/api\/(digest|new|push|mail|diag|export|backup)/;
 
 self.addEventListener('install', (e) => {
-  e.waitUntil((async () => { const c = await caches.open(SHELL); await Promise.all(SHELL_FILES.map((u) => c.add(new Request(u, { cache: 'reload' })).catch(() => {}))); await self.skipWaiting(); })());
+  e.waitUntil((async () => {
+    const existed = await caches.has(SHELL), c = await caches.open(SHELL), get = (u) => c.add(new Request(u, { cache: 'reload' }));
+    try { await Promise.all(CORE.map(get)); }
+    catch (err) { if (!existed) await caches.delete(SHELL); throw err; }   // all or nothing
+    await Promise.all(EXTRA.map((u) => get(u).catch(() => {})));
+    await self.skipWaiting();
+  })());
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if ((k.startsWith('olxw-shell-') && k !== SHELL) || (k.startsWith('olxw-api-') && k !== API)) await caches.delete(k);
+    for (const k of await caches.keys()) if ((k.startsWith('olxw-shell-') && k !== SHELL) || k.startsWith('olxw-api-')) await caches.delete(k);   // (olxw-api-*: data caches of older versions)
     await self.clients.claim();
   })());
 });
@@ -39,35 +43,17 @@ async function shell(req, ent = []) {
   if (hit) { ent[3] = 'cache'; return hit; }
   ent[3] = 'net'; return fetch(req);
 }
-/** Instant from cache, refreshed in the background; the page is told so it can re-render quietly. First visit: network. */
-async function swr(req, ent = []) {
-  const c = await caches.open(API); const hit = await c.match(req); ent[3] = hit ? 'stale' : 'net';
-  const refresh = fetch(req).then(async (res) => { if (res.ok) { const prev = hit ? await hit.clone().text() : null; await c.put(req, res.clone()); trim(API, API_MAX); if (hit && prev !== (await res.clone().text())) tell({ type: 'refreshed', url: new URL(req.url).pathname + new URL(req.url).search }); } return res; });
-  if (hit) { refresh.catch(() => {}); tell({ type: 'refreshing', url: new URL(req.url).pathname }); return hit; }
-  return refresh;
-}
-async function networkWithFallback(req, ent = [], ms = 10000) {
-  const c = await caches.open(API);
-  try { ent[3] = 'net'; const res = await Promise.race([fetch(req), timeout(ms)]); if (res.ok) { c.put(req, res.clone()).then(() => trim(API, API_MAX)).catch(() => {}); } return res; }
-  catch (e) { const hit = await c.match(req); if (hit) { ent[3] = 'fallback'; return hit; } throw e; }
-}
-
 self.addEventListener('fetch', (e) => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
-  if (NEVER.test(url.pathname) || url.pathname === '/sw.js' || url.pathname === '/diag.html') return;   // the network test must always measure the network
+  if (url.pathname === '/sw.js' || url.pathname === '/diag.html') return;   // the network test must always measure the network
   if (req.mode === 'navigate') {
     // the app shell is the cached snapshot (instant, consistent); if it is missing/broken fall back to the network, then the offline page
     // (only the app itself is the shell: any other page, e.g. /offline.html, is looked up by its own path)
     respond(e, 'nav', async (ent) => { try { const c = await caches.open(SHELL); const hit = await c.match(url.pathname === '/' || url.pathname === '/index.html' ? '/' : req, { ignoreSearch: true }); if (hit) { ent[3] = 'cache'; return hit; } ent[3] = 'net'; return await Promise.race([fetch(req), timeout(8000)]); } catch { ent[3] = 'offline'; return (await caches.match('/offline.html')) || new Response('offline', { status: 503 }); } });
     return;
   }
-  if (url.pathname.startsWith('/api/')) {
-    if (!API_FALLBACK.test(url.pathname + url.search)) return;
-    const fresh = req.cache === 'no-cache' || req.cache === 'reload'; // pull-to-refresh / explicit refresh must see current data
-    respond(e, 'api', (ent) => (API_SWR.test(url.pathname + url.search) && !fresh ? swr(req, ent) : networkWithFallback(req, ent)).catch(() => { ent[3] = 'net2'; return fetch(req); }));
-    return;
-  }
+  if (url.pathname.startsWith('/api/')) return;   // data never goes through the worker: the page keeps its own last-known data and talks to the network directly (no extra hop, no hidden stale answers)
   if (url.pathname.startsWith('/thumbs/')) {                      // immutable: cache-first, bounded
     respond(e, 'img', (ent) => (async () => { const c = await caches.open(IMG); const hit = await c.match(req); if (hit) { ent[3] = 'cache'; return hit; }
       ent[3] = 'net'; const res = await fetch(req); if (res.ok) { c.put(req, res.clone()).then(() => trim(IMG, IMG_MAX)).catch(() => {}); } return res; })().catch(() => fetch(req)));

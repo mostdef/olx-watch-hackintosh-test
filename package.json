@@ -25,6 +25,7 @@
     "e2e": "node scripts/e2e-reject.mjs",
     "e2e:stall": "node scripts/e2e-stall.mjs",
     "telemetry:check": "node scripts/telemetry-check.mjs",
+    "coldstart": "node scripts/coldstart.mjs",
     "perf:profile": "node scripts/perf-profile.mjs",
     "export": "node --disable-warning=ExperimentalWarning --import tsx src/cli.ts export",
     "backup": "node --disable-warning=ExperimentalWarning --import tsx src/cli.ts backup",

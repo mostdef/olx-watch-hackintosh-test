@@ -41,15 +41,22 @@ const queue = createQueue({
     const { r } = await tfetch(`/api/items/${d.itemId}/offers/${d.oid}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: d.status }) }, API_CFG.write);   // a stalled POST must not block the queue forever: it times out and is retried
     if (r.status === 404 || r.status === 400) throw Object.assign(new Error('offer no longer in this item'), { final: true });
     if (!r.ok) throw new Error('HTTP ' + r.status);
+    DC.markDirty();   // it landed after any read that was in flight: those answers predate it
   },
   onChange: (st) => {
     let el = document.getElementById('syncpill');
-    if (!st.pending) { el?.remove(); if (st.sent) refreshBadge(); return; }
+    if (!st.pending) { el?.remove(); if (st.sent) { refreshBadge(); warmCache(); } return; }
     if (!el) { el = document.createElement('button'); el.id = 'syncpill'; el.type = 'button'; el.onclick = () => queue.retryNow(); document.body.append(el); }
     el.className = st.failing ? 'bad' : ''; el.textContent = st.failing ? `⚠ ${st.pending} waiting for connection — tap to retry` : `⟳ ${st.pending} syncing`;
   },
 });
-let lastDecisionAt = 0; { const enq = queue.enqueue; queue.enqueue = (d) => { lastDecisionAt = Date.now(); return enq(d); }; }
+{ const enq = queue.enqueue; queue.enqueue = (d) => { DC.markDirty(); return enq(d); }; }
+/* Keep the path to the Mac awake while the app is on screen: after ~a minute of silence the tunnel falls back to the relay and the WireGuard session
+   is dropped, and the next request pays seconds for the wake-up. One tiny request every 25 s while visible, and one at once when the app comes
+   back to the foreground (so the wake-up starts before the first tap). Never while hidden. */
+{ let ka = null; const ping = () => { if (!document.hidden) tfetch('/api/diag/ping', { cache: 'no-store' }, 8000, true).catch(() => {}); };
+  const start = () => { ka ??= setInterval(ping, 25000); }, stop = () => { clearInterval(ka); ka = null; };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else { ping(); start(); } }); if (!document.hidden) start(); }
 addEventListener('online', () => queue.retryNow()); document.addEventListener('visibilitychange', () => { if (!document.hidden) queue.resume(); });
 const bumpCounts = (c, fromTab, to) => {
   const dec = { pending: 'pending', approved: 'active_approved', rejected: 'rejected', removed: 'removed', scope: 'out_of_scope' }[fromTab]; if (dec && c[dec] > 0) c[dec]--;
@@ -59,6 +66,40 @@ const bumpCounts = (c, fromTab, to) => {
 const perfLog = []; // last API calls + route loads, shown in Settings so a slow phone can be diagnosed
 const perfNote = (e) => { perfLog.push({ t: Date.now(), ...e }); if (perfLog.length > 60) perfLog.shift(); };
 rum.appInfo = () => ({ log: perfLog.slice(-40).map((x) => [x.k, String(x.path || '').replace(/\d{4,}/g, ':id').slice(0, 40), x.ms, x.err || x.status || 0, Math.round(x.t - (performance.timeOrigin || 0))]), queue: queue.state().pending });
+/* ---- last-known data: every view paints at once from what this phone saw last (zero network), then revalidates ----
+   DC = small LRU in localStorage (answers of read-only GETs, as text). A view run inside a "phase" gets its reads from DC; afterwards the same
+   reads are fetched live in parallel and the view is redrawn only if something actually changed (silently if the user has not touched the page yet,
+   otherwise via a "New data" pill). Entries older than the last change made from this phone (decision, move, edit) are never used for the instant
+   paint, so a card you just rejected cannot come back; they still serve as the offline fallback. */
+const DC = (() => {
+  const P = 'olxw.d:', IDX = 'olxw.dx', MAX_TOTAL = 1200000, MAX_ONE = 300000;
+  let idx = {}; try { idx = JSON.parse(localStorage.getItem(IDX) || '{}') || {}; } catch { idx = {}; }      // key -> [savedAt, size]
+  const saveIdx = () => { try { localStorage.setItem(IDX, JSON.stringify(idx)); } catch { /* optional */ } };
+  const drop = (k) => { delete idx[k]; try { localStorage.removeItem(P + k); } catch { /* optional */ } };
+  const evict = (keep, target) => { const order = Object.keys(idx).filter((k) => k !== keep).sort((a, b) => idx[a][0] - idx[b][0]); let total = Object.values(idx).reduce((n, m) => n + m[1], 0); while (total > target && order.length) { const k = order.shift(); total -= idx[k][1]; drop(k); } };
+  return {
+    dirty: Number((() => { try { return localStorage.getItem('olxw.dirty'); } catch { return 0; } })()) || 0,
+    get(k) { const m = idx[k]; if (!m) return null; let text = null; try { text = localStorage.getItem(P + k); } catch { /* blocked */ } if (text == null) { delete idx[k]; return null; } return { t: m[0], text }; },
+    put(k, text) {
+      if (text.length > MAX_ONE) { drop(k); return saveIdx(); }
+      idx[k] = [Date.now(), text.length]; evict(k, MAX_TOTAL);
+      try { localStorage.setItem(P + k, text); } catch { evict(k, MAX_TOTAL / 3); try { localStorage.setItem(P + k, text); } catch { delete idx[k]; } }
+      saveIdx();
+    },
+    markDirty() { this.dirty = Date.now(); try { localStorage.setItem('olxw.dirty', String(this.dirty)); } catch { /* optional */ } },
+  };
+})();
+const CACHEABLE = /^\/(overview|inbox|status|items-lite|items\/\d+(\/(offers|deck))?|offers\/[^/?]+|archive(\/status)?)(\?|$)/;
+let phase = null;   // { used: Map(key -> {t,text}), fresh: Map(key -> text) | null, allowDirty, closed } while a view is being painted from last-known data
+/** Inside a phase: the last-known (or just-fetched) text for this read, or undefined = go to the network. The first miss closes the phase. */
+function cacheRead(key) {
+  const ph = phase; if (!ph || ph.closed) return undefined;
+  const f = ph.fresh?.get(key); if (f != null) return f;
+  const hit = DC.get(key);
+  if (hit && (ph.fresh || ph.allowDirty || hit.t > DC.dirty)) { if (!ph.fresh) ph.used.set(key, hit); return hit.text; }
+  ph.closed = true; if (ph.offlineOnly) throw Object.assign(new Error('Can’t reach your Mac'), { offline: true, kind: 'offline' });   // offline fallback: saved data or nothing, never another wait
+  return undefined;
+}
 /* Every request has a deadline: a stalled mobile connection must end in a visible, retryable error — never in an endless skeleton.
    Reads get one automatic retry. Errors carry .kind: 'timeout' | 'offline' | 'http'. Limits are overridable (tests): localStorage olxw.apicfg = {"read":ms,"write":ms}. */
 const API_CFG = { read: 12000, write: 20000, retryDelay: 400, slowAfter: 4000, ...(() => { try { return JSON.parse(localStorage.getItem('olxw.apicfg') || '{}'); } catch { return {}; } })() };
@@ -70,24 +111,25 @@ const netWaitUi = () => {   // one quiet pill while any request has been pending
   netWaitTimer = setTimeout(() => { netWaitTimer = null; if (!netWaiting || document.getElementById('netwait')) return; el = document.createElement('div'); el.id = 'netwait'; el.textContent = 'Waiting for your Mac…'; document.body.append(el); }, API_CFG.slowAfter);
 };
 /** fetch with a hard deadline that also covers reading the body. Resolves { r, text }; rejects with .kind 'timeout' | 'offline'. */
-async function tfetch(url, init = {}, ms = API_CFG.read) {
+async function tfetch(url, init = {}, ms = API_CFG.read, bg = false) {
   const ac = new AbortController(); let timedOut = false; const timer = setTimeout(() => { timedOut = true; ac.abort(); }, ms);
-  netWaiting++; netWaitUi();
+  if (!bg) { netWaiting++; netWaitUi(); }
   try { const r = await fetch(url, { ...init, signal: ac.signal }); const text = await r.text(); return { r, text }; }
   catch (e) {
     throw Object.assign(new Error(timedOut ? `No answer from your Mac after ${Math.round(ms / 1000)} s` : 'Can’t reach your Mac'), { offline: true, kind: timedOut ? 'timeout' : 'offline' });
-  } finally { clearTimeout(timer); netWaiting--; netWaitUi(); }
+  } finally { clearTimeout(timer); if (!bg) { netWaiting--; netWaitUi(); } }
 }
 const errKind = (e) => (e?.kind === 'timeout' ? 'timed out' : e?.kind === 'offline' ? 'no connection' : e?.status ? 'HTTP ' + e.status : 'error');
 async function api(path, opts = {}) {
-  const t0 = performance.now(); const { fresh, timeout, retry, ...rest } = opts;
+  const t0 = performance.now(); const { fresh, timeout, retry, live, bg, raw, ...rest } = opts;
   const init = rest.body ? { method: 'POST', headers: { 'content-type': 'application/json' }, ...rest, body: JSON.stringify(rest.body) } : { ...rest };
-  const write = (init.method ?? 'GET').toUpperCase() !== 'GET';
-  if (fresh || (Date.now() - lastDecisionAt < 120000 && /^\/(overview|status)/.test(path))) init.cache = 'no-cache'; // bypass the service worker's stale-while-revalidate and the HTTP cache
+  const write = (init.method ?? 'GET').toUpperCase() !== 'GET', cacheable = !write && CACHEABLE.test(path);
+  if (cacheable && !live) { const text = cacheRead(path); if (text !== undefined) { try { return JSON.parse(text); } catch { /* unreadable entry: fetch it */ } } }
+  if (fresh) init.cache = 'no-cache'; // explicit refresh: revalidate with the server, not the HTTP cache
   const tries = write ? 1 : 1 + (retry ?? 1);   // writes are never repeated automatically (not idempotent)
   let got;
   for (let n = 1; ; n++) {
-    try { got = await tfetch('/api' + path, init, timeout ?? (write ? API_CFG.write : API_CFG.read)); break; }
+    try { got = await tfetch('/api' + path, init, timeout ?? (write ? API_CFG.write : API_CFG.read), !!bg); break; }
     catch (e) {
       perfNote({ k: 'api', path: path.split('?')[0], ms: Math.round(performance.now() - t0), err: e.kind || 'offline' });
       if (n >= tries) throw e;
@@ -98,7 +140,9 @@ async function api(path, opts = {}) {
   perfNote({ k: 'api', path: path.split('?')[0], ms: Math.round(performance.now() - t0), status: r.status, sw: !!navigator.serviceWorker?.controller });
   let j = {}; try { j = text ? JSON.parse(text) : {}; } catch { /* non-JSON body */ }
   if (!r.ok && r.status !== 202) throw Object.assign(new Error(j.error || j.reason || r.statusText || 'HTTP ' + r.status), { status: r.status, body: j, kind: 'http' });
-  return j;
+  if (cacheable && r.status === 200) DC.put(path, text);
+  if (write && !/^\/(timing|netlog|push|diag|preview|parse-url|export|backup)/.test(path)) DC.markDirty();   // this phone changed something: older saved answers are no longer trusted for the instant paint
+  return raw ? text : j;
 }
 function toast(msg, err, action, link) {
   const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); const sp = document.createElement('span'); sp.textContent = msg; t.append(sp);
@@ -277,7 +321,7 @@ function setPending(n) {
   try { if (n > 0) navigator.setAppBadge?.(n); else navigator.clearAppBadge?.(); } catch { /* Badging API is optional */ }
 }
 /** Badge = pending offers awaiting review = the Inbox number (server-side single definition). */
-async function refreshBadge() { try { setPending((await api('/badge')).count); } catch { /* offline: keep last value */ } }
+async function refreshBadge() { try { setPending((await api('/badge', { bg: true })).count); } catch { /* offline: keep last value */ } }
 
 /* ---------- views ---------- */
 async function viewDashboard() {
@@ -289,8 +333,6 @@ async function viewDashboard() {
     setPending(o.stats.pending);
     const running = await refreshShell(o);
     render(o);
-    // the service worker answers instantly from cache (maybe stale): always follow up with the live numbers and redraw if they differ
-    api('/overview?range=' + range, { fresh: true }).then((n) => { if (!location.hash.match(/^#\/?$/)) return; const key = (x) => JSON.stringify([x.stats, x.items.map((i) => i.counts)]); if (key(n) !== key(o)) { o = n; setPending(n.stats.pending); render(n); } }).catch(() => {});
     if (running) poll = setTimeout(() => location.hash.match(/^#\/?$/) && load().catch(() => {}), 3000);
   };
   const render = (o) => {
@@ -566,7 +608,11 @@ async function viewOffer(id) {
 }
 
 /* ---------- archive: every approved offer, kept forever (also after OLX removed the listing) ---------- */
-async function apiList(path) { const { r, text } = await tfetch('/api' + path); if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, kind: 'http' }); return { list: JSON.parse(text), total: +(r.headers.get('x-total-count') || 0) }; }
+async function apiList(path, { live, bg, raw } = {}) {   // list + total from a header; saved as one "L:" entry
+  if (!live) { const c = cacheRead('L:' + path); if (c !== undefined) { try { return JSON.parse(c); } catch { /* fetch it */ } } }
+  const { r, text } = await tfetch('/api' + path, {}, API_CFG.read, !!bg); if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, kind: 'http' });
+  const out = { list: JSON.parse(text), total: +(r.headers.get('x-total-count') || 0) }, packed = JSON.stringify(out); DC.put('L:' + path, packed); return raw ? packed : out;
+}
 async function viewArchive() {
   app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
   const [items, st] = await Promise.all([api('/items-lite'), api('/archive/status')]); refreshShell();
@@ -700,9 +746,9 @@ async function viewSettings() {
   const netLabel = () => { const [l, t] = (store.get('netlabel', '') || '').split('@'); return l && Date.now() - Number(t) < 12 * 3600e3 ? l : null; };   // a label older than 12 h is not trusted
   const drawNet = () => { const e = $('#s-net'); if (!e) return; const cur = netLabel(); e.innerHTML = [['wifi', 'Wi-Fi'], ['mobile', 'Mobile data']].map(([k, l]) => `<button type="button" class="btn sm ${cur === k ? 'primary' : ''}" data-net="${k}">${cur === k ? '✓ ' : ''}${l}</button>`).join(''); };
   const timing = () => api('/timing/summary').then((t) => { const e = $('#s-timing'); if (!e) return; const f = (x) => (x ? `${Math.round(x.p50)} / ${Math.round(x.p90)} / ${Math.round(x.max)}` : '–');
-    e._text = [`real opens recorded: ${t.total} (cold = first open after ≥ ${t.cold_idle_ms / 60000} min idle) — ms: median / p90 / max`, ...t.groups.map((g) => `${g.key} · n=${g.n}${g.stuck ? ` · ${g.stuck} never finished` : ''} · first byte ${f(g.ttfb)} · app ${f(g.app)} · content ${f(g.content)} · photo ${f(g.photo)}`),
-      ...t.recent.slice(0, 8).map((r) => `${r.at.slice(11, 19)}Z ${r.kind} ${r.origin} ${r.network}/${r.path} idle ${r.idle_ms == null ? '?' : Math.round(r.idle_ms / 1000) + ' s'} sw ${r.sw} ${r.route}: byte ${r.ttfb ?? '–'} app ${r.app ?? '–'} api ${r.api ?? '–'} content ${r.content ?? '–'} photo ${r.photo ?? '–'}`)].join('\n');
-    e.innerHTML = t.total ? `<b>median / p90 / max, ms since the app was opened</b><br>` + t.groups.map((g) => `${esc(g.key)} · ${g.n}×${g.stuck ? ` · <span style="color:var(--red)">${g.stuck} never finished</span>` : ''}<br>&nbsp;&nbsp;content ${f(g.content)} · first byte ${f(g.ttfb)} · photo ${f(g.photo)}`).join('<br>') : 'no opens recorded yet'; })
+    e._text = [`real opens recorded: ${t.total} (cold = first open after ≥ ${t.cold_idle_ms / 60000} min idle) — ms: median / p90 / max`, ...t.groups.map((g) => `${g.key} · n=${g.n}${g.stuck ? ` · ${g.stuck} never finished` : ''} · first byte ${f(g.ttfb)} · app ${f(g.app)} · content ${f(g.content)} (${g.cached} from saved data) · fresh data ${f(g.fresh)} · photo ${f(g.photo)}`),
+      ...t.recent.slice(0, 8).map((r) => `${r.at.slice(11, 19)}Z ${r.kind} ${r.origin} ${r.network}/${r.path} idle ${r.idle_ms == null ? '?' : Math.round(r.idle_ms / 1000) + ' s'} sw ${r.sw} ${r.route}: byte ${r.ttfb ?? '–'} app ${r.app ?? '–'} api ${r.api ?? '–'} content ${r.content ?? '–'}${r.cached ? ' (saved)' : ''} fresh ${r.fresh ?? '–'} photo ${r.photo ?? '–'}`)].join('\n');
+    e.innerHTML = t.total ? `<b>median / p90 / max, ms since the app was opened</b><br>` + t.groups.map((g) => `${esc(g.key)} · ${g.n}×${g.stuck ? ` · <span style="color:var(--red)">${g.stuck} never finished</span>` : ''}<br>&nbsp;&nbsp;content ${f(g.content)} · fresh data ${f(g.fresh)} · photo ${f(g.photo)}`).join('<br>') : 'no opens recorded yet'; })
     .catch((er) => { const e = $('#s-timing'); if (e) { e.innerHTML = `timings unavailable (${esc(errKind(er))}) <button type="button" class="btn sm" id="tm-retry">Retry</button>`; $('#tm-retry').onclick = () => { e.textContent = 'loading…'; timing(); }; } });
   // one delegated handler: the panels are redrawn, the listener is not
   $('#sett').addEventListener('click', async (ev) => {
@@ -750,32 +796,78 @@ setupPWA(); setupPull();
 syncHeaderHeight(); addEventListener('resize', syncHeaderHeight);
 
 /* ---------- router ---------- */
-let routeSeq = 0;
+let routeSeq = 0, swapWith = null, lastUsed = [];
+const refetch = (k) => (k.startsWith('L:') ? apiList(k.slice(2), { live: true, bg: true, raw: true }) : api(k, { live: true, bg: true, raw: true }));
+/** The pill that says the screen shows saved data: updating… / couldn't update (Retry) / newer data available (Update). */
+function stalePill(state, since, onTap, err) {
+  let el = document.getElementById('stalepill');
+  if (!state) { el?.remove(); delete app.dataset.stale; return; }
+  if (!el) { el = document.createElement('button'); el.type = 'button'; el.id = 'stalepill'; document.body.append(el); }
+  app.dataset.stale = state; el.className = state; el.onclick = onTap || null; el.disabled = !onTap;
+  const age = since ? ago(new Date(since).toISOString()).replace('just now', 'a moment ago') : '';
+  el.textContent = state === 'updating' ? 'Updating…' : state === 'newer' ? 'New data — tap to update' : `${err && err.kind !== 'offline' ? `Couldn’t update (${errKind(err)})` : 'No connection to your Mac'} — saved ${age} · Retry`;
+}
+/** After a view was painted from saved data: fetch the same reads live (in parallel), then redraw only if something changed. */
+async function revalidate(used, seq) {
+  const since = Math.min(...[...used.values()].map((h) => h.t)), started = Date.now(); let touched = false; const off = new AbortController();
+  const touch = (e) => { if (e.type === 'scroll' && Date.now() - started < 300) return; touched = true; off.abort(); };   // (the router's own scroll-to-top is not the user)
+  for (const t of ['pointerdown', 'keydown', 'scroll']) addEventListener(t, touch, { capture: true, passive: true, signal: off.signal });
+  app.dataset.reval = 'pending';   // (for tests/telemetry: saved data is on screen, live data is on its way)
+  const slow = setTimeout(() => { if (seq === routeSeq) stalePill('updating', since); }, 700);   // on a fast link the user never sees the pill
+  let fresh;
+  try { fresh = new Map(await Promise.all([...used.keys()].map(async (k) => [k, await refetch(k)]))); }
+  catch (e) { clearTimeout(slow); off.abort(); if (seq === routeSeq) { app.dataset.reval = 'failed'; rum.mark('fresh_failed'); stalePill('failed', since, () => { stalePill('updating', since); revalidate(used, seq); }, e); } return; }
+  clearTimeout(slow); off.abort(); if (seq !== routeSeq) return;
+  app.dataset.reval = 'done'; rum.mark('fresh');
+  if (DC.dirty > started) return stalePill(null);   // a decision was made meanwhile: these answers may predate it — the views already show the decision
+  if (![...fresh].some(([k, t]) => t !== used.get(k).text)) return stalePill(null);
+  const swap = () => { stalePill(null); swapWith = { fresh, y: scrollY }; viewRoute(); };
+  if (touched) stalePill('newer', since, swap); else swap();
+}
+/** Keep what a cold open needs fresh after this phone changed something (decisions synced): the next open must not start from a skeleton. */
+let warmTimer = null;
+function warmCache() { clearTimeout(warmTimer); warmTimer = setTimeout(() => { for (const k of new Set(['/inbox', '/overview?range=' + range, '/status', ...lastUsed])) refetch(k).catch(() => {}); }, 900); }
+function runView(a, b, c) {
+  if (a === 'new') return viewWizard({ app, api, esc, money, toast, $ });
+  if (a === 'item' && b && c === 'edit') return viewWizard({ app, api, esc, money, toast, $ }, +b);
+  if (a === 'item' && b) return viewItem(+b, c);
+  if (a === 'offer' && b) return viewOffer(b);
+  if (a === 'inbox' && b === 'deck') return viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump, sorts, openSortSheet }, c || 'all');
+  if (a === 'inbox') return viewInbox();
+  if (a === 'archive') return viewArchive();
+  if (a === 'settings') return viewSettings();
+  return viewDashboard();
+}
 async function viewRoute() {
-  cleanup(); const tRoute = performance.now(); const seq = ++routeSeq;
+  cleanup(); const tRoute = performance.now(); const seq = ++routeSeq; const swap = swapWith; swapWith = null; if (!swap) { stalePill(null); delete app.dataset.reval; }
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b, c] = h.split('/');
   document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === 'settings' ? 'settings' : a === 'archive' ? 'archive' : a === '' || a === 'item' ? 'dash' : '')));
-  try {
-    if (a === 'new') await viewWizard({ app, api, esc, money, toast, $ });
-    else if (a === 'item' && b && c === 'edit') await viewWizard({ app, api, esc, money, toast, $ }, +b);
-    else if (a === 'item' && b) await viewItem(+b, c);
-    else if (a === 'offer' && b) await viewOffer(b);
-    else if (a === 'inbox' && b === 'deck') await viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump, sorts, openSortSheet }, c || 'all');
-    else if (a === 'inbox') await viewInbox();
-    else if (a === 'archive') await viewArchive();
-    else if (a === 'settings') await viewSettings();
-    else await viewDashboard();
-  } catch (e) {
+  const paint = async (opts) => { const ph = (phase = { used: new Map(), fresh: null, ...opts }); try { await runView(a, b, c); } finally { if (phase === ph) phase = null; } return ph; };
+  let ph = null, offlineErr = null;
+  if (swap) app.dataset.swap = '1';   // redraw with fresh data: no fade-in, keep the scroll position
+  try { ph = await paint({ fresh: swap?.fresh ?? null }); }
+  catch (e) {
     if (seq !== routeSeq) return;   // the user already moved on: a late failure of the old view must not replace the new one
-    app.innerHTML = e.offline
-      ? `<div class="empty-state" data-err="${esc(e.kind || 'offline')}"><h2 style="margin-bottom:8px">${e.kind === 'timeout' ? 'Your Mac is not answering' : 'Can’t reach your Mac'}</h2><p>${e.kind === 'timeout' ? esc(e.message) + ' — the connection is very slow or stalled.' : 'Is the Mac awake and online, and is Tailscale connected on this phone?'}</p><button class="btn primary" id="retry">Retry</button> <a class="btn" href="/diag.html" style="margin-left:6px">Network test</a></div>`
-      : `<div class="empty-state" data-err="${esc(e.kind || 'error')}"><h2 style="margin-bottom:8px">Something went wrong</h2><p>${esc(e.message)}${e.status ? ` (HTTP ${e.status})` : ''}</p><button class="btn primary" id="retry">Retry</button></div>`;
-    $('#retry')?.addEventListener('click', viewRoute);
+    // no connection: fall back to whatever this phone saved, even if it predates the last decision (unsent decisions are merged by the views)
+    if (e.offline) { try { cleanup(); const p2 = await paint({ allowDirty: true, offlineOnly: true }); if (p2.used.size && !p2.closed) { ph = p2; offlineErr = e; } else throw e; } catch { ph = null; } }
+    if (!ph && seq === routeSeq) {
+      app.innerHTML = e.offline
+        ? `<div class="empty-state" data-err="${esc(e.kind || 'offline')}"><h2 style="margin-bottom:8px">${e.kind === 'timeout' ? 'Your Mac is not answering' : 'Can’t reach your Mac'}</h2><p>${e.kind === 'timeout' ? esc(e.message) + ' — the connection is very slow or stalled.' : 'Is the Mac awake and online, and is Tailscale connected on this phone?'}</p><button class="btn primary" id="retry">Retry</button> <a class="btn" href="/diag.html" style="margin-left:6px">Network test</a></div>`
+        : `<div class="empty-state" data-err="${esc(e.kind || 'error')}"><h2 style="margin-bottom:8px">Something went wrong</h2><p>${esc(e.message)}${e.status ? ` (HTTP ${e.status})` : ''}</p><button class="btn primary" id="retry">Retry</button></div>`;
+      $('#retry')?.addEventListener('click', viewRoute);
+    }
   }
-  perfNote({ k: 'route', path: location.hash.slice(1) || '/', ms: Math.round(performance.now() - tRoute) });
-  if (seq === 1) { if (app.querySelector('.empty-state[data-err]')) rum.mark('error'); rum.content(); }   // first view is on screen (or failed visibly)
-  if (!location.hash.includes('/pending') || true) window.scrollTo({ top: 0 });
+  if (swap) setTimeout(() => { delete app.dataset.swap; }, 400);
+  if (seq !== routeSeq) return;
+  perfNote({ k: 'route', path: location.hash.slice(1) || '/', ms: Math.round(performance.now() - tRoute), cached: ph?.used.size || 0 });
+  const usedSaved = !!ph && ph.used.size > 0 && !swap;
+  if (seq === 1) { if (app.querySelector('.empty-state[data-err]')) rum.mark('error'); if (usedSaved) rum.mark('cached'); rum.content(); }   // first view is on screen (or failed visibly)
+  if (swap) window.scrollTo({ top: swap.y }); else window.scrollTo({ top: 0 });
+  if (ph && a !== 'settings') lastUsed = [...ph.used.keys(), ...(swap ? swap.fresh.keys() : [])].slice(0, 8);
+  if (offlineErr) { const since = Math.min(...[...ph.used.values()].map((x) => x.t)); stalePill('failed', since, viewRoute, offlineErr); rum.mark('fresh_failed'); }
+  else if (usedSaved) revalidate(ph.used, seq);
+  else if (ph && seq === 1) rum.mark('fresh');   // painted straight from the network: content and fresh data are the same moment
 }
 addEventListener('hashchange', viewRoute);
 viewRoute();

@@ -19,6 +19,7 @@ let mode = null, match = /./, held = 0;
 ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pend.has(d.id)) { pend.get(d.id)(d); pend.delete(d.id); return; }
   if (d.method !== 'Fetch.requestPaused') return; const requestId = d.params.requestId, hit = mode && match.test(d.params.request.url);
   if (!hit) send('Fetch.continueRequest', { requestId });
+  else if (mode === 'slow') setTimeout(() => send('Fetch.continueRequest', { requestId }), 700);                 // answered late
   else if (mode === 'hang') held++;                                                   // never answered
   else if (mode === '500') send('Fetch.fulfillRequest', { requestId, responseCode: 500, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from('{"error":"boom"}').toString('base64') });
   else send('Fetch.failRequest', { requestId, errorReason: 'ConnectionFailed' }); };
@@ -34,15 +35,17 @@ const offer = (await api(`/items/${item.id}/offers?view=pending`))[0] ?? (await 
 // short deadlines so the suite is fast; no service worker (the page-level deadline must work on its own)
 await send('Page.navigate', { url: `${BASE}/?nosw=1#/` }); await sleep(1500);
 await ev(`localStorage.setItem('olxw.apicfg', JSON.stringify({ read: 1200, write: 2000, retryDelay: 100, slowAfter: 500 })); localStorage.setItem('olxw.nosw','1'); 1`);
+const forget = () => ev(`Object.keys(localStorage).filter((k) => k.startsWith('olxw.d')).forEach((k) => localStorage.removeItem(k)); 1`);   // no saved data on this phone
 const goto = async (hash) => { await send('Page.navigate', { url: `${BASE}/?nosw=1&e=${Date.now()}${hash}` }); await until('!!window.__olxw', 5000); };
 const shell = () => ev(`!!document.querySelector('header.top .brand') && !!document.querySelector('nav.tabbar a[data-nav=settings]')`);
-const results = []; const step = async (name, fn) => { try { const note = await fn(); results.push([String(note).startsWith('FAIL') ? 'FAIL' : 'PASS', name, note ?? '']); } catch (e) { results.push(['FAIL', name, e.message]); } };
+const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY) : null;   // ONLY='saved data: API 500' node scripts/e2e-stall.mjs
+const results = []; const step = async (name, fn) => { if (ONLY && !ONLY.test(name)) return; try { const note = await fn(); results.push([String(note).startsWith('FAIL') ? 'FAIL' : 'PASS', name, note ?? '']); } catch (e) { results.push(['FAIL', name, e.message]); } };
 const KIND = { hang: 'timeout', 500: 'http', offline: 'offline' }, WORD = { hang: 'timed out', 500: 'HTTP 500', offline: 'no connection' };
 const VIEWS = [['dashboard', '#/'], ['inbox', '#/inbox'], ['archive', '#/archive'], [`item #${item.id}`, `#/item/${item.id}/pending`]]; if (offer) VIEWS.push(['offer page', `#/offer/${offer.id}`]);
 
 for (const m of ['hang', '500', 'offline']) {
-  for (const [name, hash] of VIEWS) await step(`${name}: API ${m} → error state with Retry, then recovers`, async () => {
-    mode = m; match = /./; await goto(hash);
+  for (const [name, hash] of VIEWS) await step(`${name}, nothing saved: API ${m} → error state with Retry, then recovers`, async () => {
+    mode = null; await forget(); mode = m; match = /./; await goto(hash);
     const t = await until(`!!document.querySelector('#app .empty-state[data-err] #retry')`, 6000); if (t == null) return `FAIL no error state (app: ${(await ev(`document.getElementById('app').innerText.slice(0,80)`))})`;
     const kind = await ev(`document.querySelector('#app .empty-state').dataset.err`); if (kind !== KIND[m]) return `FAIL kind=${kind}`;
     if (!(await shell())) return 'FAIL shell (header/tab bar) gone';
@@ -61,6 +64,43 @@ for (const m of ['hang', '500', 'offline']) {
     const ok = await until(`!document.querySelector('#sett [data-retry]') && /saved copies/.test(document.getElementById('s-arch').innerText) && /consistent: yes/.test(document.getElementById('speed').innerText)`, 6000);
     return ok == null ? 'FAIL Retry did not recover' : `frame in ${frame} ms, panel errors after ${t} ms, recovered ${ok} ms after Retry`; });
 }
+// with saved data: the view is on screen at once, the failed refresh is a pill with Retry — never an error page, never a skeleton
+for (const m of ['hang', '500', 'offline']) for (const [name, hash] of VIEWS) await step(`${name}, saved data: API ${m} → content at once + "couldn’t update" pill, Retry recovers`, async () => {
+  mode = null; await goto(hash); if ((await until(`!document.querySelector('#app .skeleton') && document.getElementById('app').innerText.length > 30 && document.getElementById('app').dataset.reval !== 'pending'`, 6000)) == null) return 'FAIL baseline load';
+  await sleep(150); mode = m; match = /./; await goto(hash);
+  const t = await until(`!document.querySelector('#app .skeleton') && !document.querySelector('#app .empty-state[data-err]') && document.getElementById('app').innerText.length > 30`, 700); if (t == null) return 'FAIL saved content not shown at once: ' + await ev(`document.getElementById('app').innerText.slice(0,80)`);
+  const p = await until(`document.getElementById('stalepill')?.className === 'failed' && document.getElementById('stalepill').textContent`, 6000); if (p == null) return 'FAIL no pill: ' + await ev(`JSON.stringify([document.getElementById('stalepill')?.outerHTML, document.getElementById('app').dataset, document.getElementById('app').innerText.slice(0, 60)])`);
+  const txt = await ev(`document.getElementById('stalepill').textContent`); if (!(m === 'offline' ? /No connection/.test(txt) : txt.includes(WORD[m])) || !/Retry/.test(txt)) return 'FAIL pill text: ' + txt;
+  mode = null; await ev(`document.getElementById('stalepill').click(); 1`);
+  const ok = await until(`!document.getElementById('stalepill') && !document.querySelector('#app .empty-state[data-err]')`, 6000);
+  return ok == null ? 'FAIL Retry did not clear the pill' : `content in ${t} ms, pill "${txt.slice(0, 44)}…", cleared ${ok} ms after Retry`; });
+await step('saved data is swapped silently when the live answer differs and the page was not touched', async () => {
+  mode = null; await goto('#/inbox'); await until(`/waiting/.test(document.getElementById('app').innerText) && document.getElementById('app').dataset.reval !== 'pending'`, 5000);
+  const before = await ev(`document.querySelector('#app .muted').innerText`);
+  await ev(`(()=>{ const k='olxw.d:/inbox'; const j=JSON.parse(localStorage.getItem(k)); j.total=j.total+7; localStorage.setItem(k, JSON.stringify(j)); return 1 })()`);   // pretend the phone last saw a different number
+  await goto('#/inbox'); const stale = await ev(`document.querySelector('#app .muted')?.innerText`);
+  const ok = await until(`document.querySelector('#app .muted')?.innerText === ${JSON.stringify(before)} && !document.getElementById('stalepill')`, 5000);
+  return ok == null ? `FAIL not swapped: ${await ev(`document.querySelector('#app .muted').innerText`)}` : `saved "${stale}" → live "${before}" without a tap`; });
+await step('after a touch the newer data is offered ("New data — tap to update"), not swapped under the finger', async () => {
+  mode = null; await goto('#/inbox'); await until(`document.getElementById('app').dataset.reval === 'done' || !document.getElementById('app').dataset.reval`, 5000);
+  const before = await ev(`document.querySelector('#app .muted').innerText`);
+  await ev(`(()=>{ const k='olxw.d:/inbox'; const j=JSON.parse(localStorage.getItem(k)); j.total=j.total+7; localStorage.setItem(k, JSON.stringify(j)); return 1 })()`);
+  mode = 'slow'; match = /\/api\/inbox/; await goto('#/inbox'); await sleep(250);
+  await ev(`document.getElementById('app').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); 1`);
+  const pill = await until(`document.getElementById('stalepill')?.className === 'newer'`, 5000); mode = null; if (pill == null) return 'FAIL no "New data" pill: ' + await ev(`document.getElementById('stalepill')?.className + ' / ' + document.querySelector('#app .muted').innerText`);
+  const still = await ev(`document.querySelector('#app .muted').innerText`); if (still === before) return 'FAIL swapped under the finger';
+  await ev(`document.getElementById('stalepill').click(); 1`);
+  const ok = await until(`document.querySelector('#app .muted')?.innerText === ${JSON.stringify(before)} && !document.getElementById('stalepill')`, 4000);
+  return ok == null ? 'FAIL tap on the pill did not update' : 'pill shown, tap updated the view'; });
+await step('a card rejected on this phone never comes back from saved data (saved answers older than the decision are not used)', async () => {
+  mode = null; await ev(`localStorage.setItem('olxw.inbox','list'); 1`); await goto('#/inbox'); if ((await until(`!!document.querySelector('.offer [data-d=rejected]') && document.getElementById('app').dataset.reval !== 'pending'`, 6000)) == null) return 'FAIL no cards';
+  const oid = await ev(`document.querySelector('.offer').dataset.oid`);
+  mode = 'hang'; match = /./;                                                                 // the decision cannot reach the Mac, and nothing can be refetched
+  await ev(`document.querySelector('.offer[data-oid="${oid}"] [data-d=rejected]').click(); 1`); await sleep(700);
+  await ev(`location.hash = '#/settings'; 1`); await sleep(300); await ev(`location.hash = '#/inbox'; 1`); await sleep(900);
+  const back = await ev(`!!document.querySelector('.offer[data-oid="${oid}"]')`);
+  mode = null; await sleep(200); await ev(`localStorage.removeItem('olxw.inbox'); 1`);
+  return back ? 'FAIL the rejected card is back on screen' : 'not shown again while its decision is still queued and the link is dead'; });
 await step('settings: last known data is shown at once while the refresh hangs, with a "couldn’t refresh" note', async () => {
   mode = null; await goto('#/settings'); if ((await until(`/saved copies/.test(document.getElementById('s-arch')?.innerText||'')`, 5000)) == null) return 'FAIL baseline load';
   mode = 'hang'; match = /./; await goto('#/settings');

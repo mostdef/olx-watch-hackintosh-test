@@ -55,8 +55,14 @@ test('service worker: versioned, never cached, kill switch, offline page, tolera
   const sw = await app.request('/sw.js'); const body = await sw.text();
   assert.match(sw.headers.get('cache-control')!, /no-cache/); assert.equal(sw.headers.get('service-worker-allowed'), '/');
   assert.ok(!body.includes('__VERSION__') && /const VERSION = '[0-9a-f]{10}'/.test(body), 'version injected');
-  assert.ok(!/cache\.addAll|c\.addAll/.test(body), 'precache must tolerate a bad URL (no addAll)');
-  assert.ok(/NEVER = \/\^\\\/api\\\/\(digest\|new\|push\|mail\|diag\|export\|backup\)/.test(body), 'digest/push/mail are never cached');
+  // install is all-or-nothing for the files the app cannot start without (a half-filled snapshot made every open depend on the network), best effort for the rest
+  const core = JSON.parse(body.match(/const CORE = (\[[^\]]+\])/)![1].replace(/'/g, '"')) as string[];
+  for (const f of core) assert.equal((await app.request(f)).status, 200, `core file ${f} must exist or no new version could ever install`);
+  const imports = [...readFileSync('public/app.js', 'utf8').matchAll(/(?:from |import\()'\.\/([\w-]+\.js)'/g)].map((m) => '/' + m[1]);
+  for (const f of ['/', '/app.js', '/style.css', ...imports]) assert.ok(core.includes(f), `${f} is needed to start the app and must be in CORE`);
+  assert.ok(/await Promise\.all\(CORE\.map\(get\)\)/.test(body) && /if \(!existed\) await caches\.delete\(SHELL\); throw err/.test(body), 'a failed core download fails the install and leaves the old version in charge');
+  assert.ok(body.includes("if (url.pathname.startsWith('/api/')) return;"), 'data never goes through the worker (no hidden stale answers)');
+  const html = readFileSync('public/index.html', 'utf8'); for (const f of imports.filter((f) => !['/deck.js', '/wizard.js'].includes(f))) assert.ok(html.includes(`rel="modulepreload" href="${f}"`), `${f} preloaded (no import waterfall without the worker)`);
   assert.ok(body.includes('setAppBadge') && body.includes('showNotification') && body.includes('notificationclick'));
   const kill = await (await app.request('/sw.js?kill')).text();
   assert.ok(kill.includes('unregister') && kill.includes('caches.delete') && !kill.includes("addEventListener('fetch'"));
@@ -222,11 +228,12 @@ test('diag: payload endpoint returns incompressible bytes of the requested size 
   const page = await (await app.request('/diag.html')).text(); assert.ok(page.includes('/api/diag/payload?kb=') && page.includes('/api/timing') && page.includes('mobile data') && page.includes('[10,30,60]') && page.includes('length:20') && !/<script[^>]+src=/.test(page));
 });
 
-test('index.html is tiny and self-sufficient (readable if every other request stalls) and has a staged load fallback (progress at 5 s, one automatic fresh retry, error only after 30 s)', async () => {
+test('index.html is self-sufficient (readable if every other request stalls) and has a patient load fallback (progress at 5 s, Retry from 12 s, never an automatic reload)', async () => {
   const res = await apiApp(setup()).request('/', { headers: { 'accept-encoding': 'br' } });
   const raw = brotliDecompressSync(Buffer.from(await res.arrayBuffer())).toString();
   const wire = Buffer.from(await (await apiApp(setup()).request('/', { headers: { 'accept-encoding': 'br' } })).arrayBuffer()).length;
   assert.ok(raw.length < 14000 && wire < 5200, `index.html raw ${raw.length} B, ${wire} B on the wire (it carries the inline load-telemetry script, which must work even if no other file arrives)`);
   assert.ok(raw.includes('window.__rum') && raw.includes("/api/timing") && raw.includes("send('stuck')"), 'inline load telemetry, incl. the never-finished case');
   assert.ok(raw.includes('window.__olxw') && raw.includes('did not finish loading') && raw.includes('Still loading') && raw.includes('/diag.html') && raw.includes('<noscript>'));
+  const loader = raw.slice(raw.indexOf('/* Loader.'), raw.indexOf('</script>')); assert.ok(!/setTimeout\([^)]*location\.replace/.test(loader) && !loader.includes('sessionStorage'), 'the loader never reloads by itself');
 });

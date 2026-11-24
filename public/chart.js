@@ -11,6 +11,28 @@ export function niceTicks(min, max, n = 4) {
   return out;
 }
 
+/* ---- compact price axis ------------------------------------------------------------------------------------------------------
+   compactPrice: 999 -> "999", 1000 -> "1k", 1250 -> "1.3k", 15000 -> "15k", 1.2e6 -> "1.2M". Rounding rule: HALF UP at the chosen number of
+   decimals (1250 -> 1.3k, 1350 -> 1.4k; never banker's rounding). Non-finite -> "", negatives get a leading minus. No currency here ("zł" is shown once). */
+const halfUp = (x, d) => { const f = 10 ** d; return Math.floor(x * f + 0.5 + 1e-9) / f; };
+export function compactPrice(v, decimals = 1) {
+  if (!Number.isFinite(v)) return ''; if (v < 0) { const r = compactPrice(-v, decimals); return r && r !== '0' ? '-' + r : r; }
+  const trim = (n, d) => { let t = n.toFixed(d); if (d) t = t.replace(/0+$/, '').replace(/\.$/, ''); return t; };
+  const a = halfUp(v, 0); if (a < 1000) return String(a);
+  if (v < 1e6) { const k = halfUp(v / 1e3, decimals); if (k < 1000) return trim(k, decimals) + 'k'; }
+  return trim(halfUp(v / 1e6, decimals), decimals) + 'M';
+}
+/** One label per tick, all unique: start at <=1 decimal and add decimals (then fall back to whole numbers) only if two ticks would read the same. */
+export function axisLabels(ticks) {
+  for (const d of [1, 2, 3]) { const l = ticks.map((t) => compactPrice(t, d)); if (new Set(l).size === l.length) return l; }
+  const l = ticks.map((t) => String(Math.round(t))); return l;
+}
+/** Nice price ticks (0, 2.5k, 5k, 7.5k, 10k ...) inside [min,max] plus their compact labels. */
+export function priceAxis(min, max, n = 4) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return { ticks: [], labels: [] };
+  const ticks = niceTicks(Math.min(min, max), Math.max(min, max), n); return { ticks, labels: axisLabels(ticks) };
+}
+
 const dayFmt = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short' });
 const timeFmt = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const monFmt = new Intl.DateTimeFormat('pl-PL', { month: 'short', year: '2-digit' });
@@ -41,7 +63,7 @@ export function lineChart(root, opts) {
     if (!W) return;
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('height', H); svg.innerHTML = '';
     const all = o.series.flatMap((s) => s.points);
-    const m = o.compact ? { l: 8, r: 8, t: 8, b: 4 } : { l: 58, r: 14, t: 12, b: 26 };
+    const m = o.compact ? { l: 8, r: 8, t: 8, b: 4 } : { l: 58, r: 14, t: o.yUnit ? 18 : 12, b: 26 };
     if (!all.length) { const t = el('text', { x: W / 2, y: H / 2, class: 'empty', 'text-anchor': 'middle' }, svg); t.textContent = o.empty || 'No data in this range yet'; geo = null; return; }
     let t0 = Math.min(...all.map((p) => p[0])), t1 = Math.max(...all.map((p) => p[0]));
     if (o.tMin != null) t0 = Math.min(t0, o.tMin); if (o.tMax != null) t1 = Math.max(t1, o.tMax);
@@ -53,6 +75,9 @@ export function lineChart(root, opts) {
     const pad = (v1 - v0) * 0.12 || v1 * 0.05 || 1; v0 -= pad; v1 += pad; if (o.yMin0) v0 = Math.max(0, v0);
     const yt = niceTicks(v0, v1, o.compact ? 2 : 4);
     v0 = Math.min(v0, yt[0]); v1 = Math.max(v1, yt.at(-1));
+    // left gutter = widest label (measured in the real font), so the plot gets every spare pixel
+    const yLabels = o.compact ? [] : (o.yCompact ? axisLabels(yt) : yt.map((v) => String(o.yFmt ? o.yFmt(v) : v)));
+    if (!o.compact) { const probe = el('text', { class: 'grid', x: -999, y: -999 }, svg); const gg = el('g', { class: 'grid' }, svg); gg.appendChild(probe); let w = 0; for (const l of yLabels) { probe.textContent = l; w = Math.max(w, probe.getComputedTextLength?.() || l.length * 6.6); } gg.remove(); m.l = Math.ceil(w) + 12; }
     const x = (t) => m.l + ((t - t0) / (t1 - t0)) * (W - m.l - m.r);
     const y = (v) => m.t + (1 - (v - v0) / (v1 - v0)) * (H - m.t - m.b);
     geo = { x, y, t0, t1, m };
@@ -64,7 +89,8 @@ export function lineChart(root, opts) {
 
     if (!o.compact) {
       const g = el('g', { class: 'grid' }, svg);
-      for (const v of yt) { if (v < v0 || v > v1) continue; el('line', { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }, g); const t = el('text', { x: m.l - 8, y: y(v) + 4, 'text-anchor': 'end' }, g); t.textContent = o.yFmt ? o.yFmt(v) : v; }
+      yt.forEach((v, i) => { if (v < v0 || v > v1) return; el('line', { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }, g); const t = el('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end' }, g); t.textContent = yLabels[i]; });
+      if (o.yUnit) { const u = el('text', { x: m.l - 6, y: 9, 'text-anchor': 'end', class: 'unit' }, g); u.textContent = o.yUnit; }
       const { ticks, step } = timeTicks(t0, t1, Math.max(3, Math.floor(W / 110)));
       for (const t of ticks) { const tx = el('text', { x: x(t), y: H - 6, 'text-anchor': 'middle' }, g); tx.textContent = step >= 91 * 864e5 ? monFmt.format(t) : dayFmt.format(t); el('line', { x1: x(t), x2: x(t), y1: m.t, y2: H - m.b, class: 'v' }, g); }
     }
@@ -144,7 +170,7 @@ export function boxPlot(root, rows, fmt) {
   const x = (v) => m.l + ((v - a) / (b - a)) * (W - m.l - m.r);
   const g = el('g', { class: 'grid' }, svg);
   const n = Math.max(3, Math.floor(W / 120));
-  for (let i = 0; i <= n; i++) { const v = a + ((b - a) * i) / n; el('line', { x1: x(v), x2: x(v), y1: m.t, y2: H - m.b }, g); const t = el('text', { x: x(v), y: H - 6, 'text-anchor': 'middle' }, g); t.textContent = fmt(Math.round(v / 10) * 10); }
+  { const ax = priceAxis(a, b, n); ax.ticks.forEach((v, i) => { if (v < a || v > b) return; el('line', { x1: x(v), x2: x(v), y1: m.t, y2: H - m.b }, g); const t = el('text', { x: x(v), y: H - 6, 'text-anchor': 'middle' }, g); t.textContent = ax.labels[i]; }); const u = el('text', { x: W - 4, y: H - 6, 'text-anchor': 'end', class: 'unit' }, g); u.textContent = 'zł'; }
   rows.forEach((r, i) => {
     const cy = m.t + i * rowH + rowH / 2, d = r.dist;
     const lab = el('text', { x: 8, y: cy - 2, fill: '#e6ecf7', 'font-size': 12.5, 'font-weight': 600 }, svg); lab.textContent = r.label;

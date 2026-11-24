@@ -100,6 +100,10 @@ const D = items.find((i) => i.counts.pending > 12) ?? B;
 await step('Inbox opens as a category grid with counts; tapping a category opens the deck', async () => {
   await ev("localStorage.removeItem('olxw.inbox')"); await goto('#/inbox'); await sleep(800);
   const cards = await ev(`document.querySelectorAll('.catcard').length`); const n = await ev(`document.querySelectorAll('.offer').length`);
+  const sumI = await api('/inbox'); const noAll = await ev(`!document.querySelector('.catcard[href="#/inbox/deck/all"]') && !/All categories/.test(document.getElementById('app').innerText)`);
+  if (!noAll || cards !== sumI.categories.length) return `FAIL tiles=${cards} categories=${sumI.categories.length} noAllTile=${noAll}`;
+  const hdr = await ev(`(document.querySelector('#app .muted')||{}).innerText`); if (!new RegExp('^' + sumI.total + ' waiting').test(hdr || '')) return `FAIL header "${hdr}" vs total ${sumI.total}`;
+  await goto('#/inbox/deck/all'); await sleep(900); const back = await ev('location.hash'); if (back !== '#/inbox') return `FAIL old all-deck URL -> ${back}`; await sleep(500);
   await tap(`.catcard[href="#/inbox/deck/${D.id}"]`); await sleep(2500);
   const live = await ev(`!!document.querySelector('.deck-live .dcard.d0')`); const dom = await ev(`document.querySelectorAll('.dcard').length`);
   return cards > 1 && n === 0 && live && dom <= 3 ? `${cards} category cards, deck shows ${dom} cards in the DOM` : `FAIL cards=${cards} offerCards=${n} live=${live} dom=${dom}`; });
@@ -192,7 +196,7 @@ await step('Sorting: tap the sort control, order changes server-side, persists a
 await step('Pending numbers agree everywhere on the phone: deck decisions -> dashboard tile, tab badge, item chip, Inbox grid, Settings check; also after pull-to-refresh and a reload', async () => {
   const srv = async () => (await api('/counts-check')); const num = (t) => parseInt(String(t).replace(/\D/g, ''), 10);
   const shown = async () => ({ tile: num(await ev(`document.querySelector('.kpi.accent .v')?.innerText`)), tab: num(await ev(`document.getElementById('tab-pending')?.textContent || document.getElementById('nav-pending')?.textContent || '0'`)) });
-  const before = await srv(); await goto('#/inbox/deck/all'); await sleep(1500);
+  const before = await srv(); const cat0 = (await api('/inbox')).categories[0]; await goto(`#/inbox/deck/${cat0.id}`); await sleep(1500);
   for (let i = 0; i < 3; i++) { await tap('[data-act=reject]'); await sleep(500); }
   await tap('[data-act=approve]'); await sleep(2500);               // 4 decisions, still syncing or just landed
   await goto('#/'); await sleep(1800); const a = await shown(), s1 = await srv();

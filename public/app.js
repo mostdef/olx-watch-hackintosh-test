@@ -468,7 +468,7 @@ async function viewInboxGrid() {
   const card = (href, name, n, stack) => `<a class="catcard" href="${href}"><div class="stk">${(stack.length ? stack : [{}]).slice(0, 3).reverse().map((t, i, arr) => `<div class="sl s${arr.length - 1 - i}">${stackImg(t)}</div>`).join('')}</div><div class="cn">${esc(name)}</div><div class="cc">${n}</div></a>`;
   const draw = () => {
     app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${sum.total} waiting · pick a category to review</div></div><div class="row"><button class="btn sm" id="rf" title="Refresh">↻</button><button class="btn sm" id="lv">List view</button></div></div>
-      ${sum.total ? `<div class="catgrid">${card('#/inbox/deck/all', 'All categories', sum.total, sum.categories.flatMap((c) => c.stack.slice(0, 1)))}${sum.categories.map((c) => card(`#/inbox/deck/${c.id}`, c.name, c.pending, c.stack)).join('')}</div>` : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
+      ${sum.total ? `<div class="catgrid${sum.categories.length === 1 ? ' one' : ''}">${sum.categories.map((c) => card(`#/inbox/deck/${c.id}`, c.name, c.pending, c.stack)).join('')}</div>` : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
     $('#lv').onclick = () => { store.set('inbox', 'list'); viewRoute(); }; $('#rf').onclick = () => doRefresh();
   };
   draw();
@@ -761,6 +761,7 @@ async function viewRoute() {
     else if (a === 'item' && b && c === 'edit') await viewWizard({ app, api, esc, money, toast, $ }, +b);
     else if (a === 'item' && b) await viewItem(+b, c);
     else if (a === 'offer' && b) await viewOffer(b);
+    else if (a === 'inbox' && b === 'deck' && !/^\d+$/.test(c ?? '')) location.replace('#/inbox');   // the old "All categories" deck is gone: back to the category grid
     else if (a === 'inbox' && b === 'deck') await viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump, sorts, openSortSheet }, c || 'all');
     else if (a === 'inbox') await viewInbox();
     else if (a === 'archive') await viewArchive();

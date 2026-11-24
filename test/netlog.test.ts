@@ -25,3 +25,20 @@ test('network test endpoints: ping, echo, netlog ring buffer with a whitelist an
   for (let i = 0; i < 230; i++) await post(app, { kind: 'test', network: 'wifi', rtt_med: i });
   const all = await (await app.request('/api/netlog?n=1000')).json() as any[]; assert.equal(all.length, 200); assert.equal(all[0].rtt_med, 229);
 });
+
+test('settings summary: one request with every part; a failing part is reported per part and never fails the whole answer', async () => {
+  const app = mk();
+  const s = await (await app.request('/api/settings/summary')).json() as any;
+  for (const k of ['status', 'badge', 'archive', 'push', 'counts']) assert.ok(s[k] && !s[k].error, k);
+  assert.equal(s.badge.count, 0); assert.equal(s.counts.consistent, true); assert.equal(typeof s.status.mail.configured, 'boolean'); assert.ok('backup' in s.archive);
+  // same numbers as the separate endpoints
+  assert.deepEqual(s.counts, await (await app.request('/api/counts-check')).json());
+  assert.deepEqual(s.push, await (await app.request('/api/push/status')).json());
+});
+test('client api(): deadline, one retry for reads, typed errors, Settings never waits on all-or-nothing', async () => {
+  const { readFileSync } = await import('node:fs'); const js = readFileSync('public/app.js', 'utf8');
+  assert.ok(/AbortController\(\)/.test(js) && /kind: timedOut \? 'timeout' : 'offline'/.test(js), 'fetch has a deadline and typed errors');
+  assert.ok(!/await Promise\.all\(\[pushState\(\)/.test(js), 'Settings must not block on an all-or-nothing Promise.all');
+  assert.ok(!/[^t]fetch\('\/api/.test(js.replace(/tfetch\(/g, 'T(')), 'no raw fetch to the API without a deadline');
+  const q = readFileSync('public/queue.js', 'utf8'); assert.ok(q.includes('e.offline'), 'timeouts/offline never drop queued decisions');
+});

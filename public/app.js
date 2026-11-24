@@ -37,7 +37,7 @@ let range = store.get('range', '30d');
 const queue = createQueue({
   storage: (() => { try { localStorage.setItem('olxw.t', '1'); return localStorage; } catch { const m = {}; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => { m[k] = v; } }; } })(),
   post: async (d) => {
-    const r = await fetch(`/api/items/${d.itemId}/offers/${d.oid}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: d.status }) });
+    const { r } = await tfetch(`/api/items/${d.itemId}/offers/${d.oid}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: d.status }) }, API_CFG.write);   // a stalled POST must not block the queue forever: it times out and is retried
     if (r.status === 404 || r.status === 400) throw Object.assign(new Error('offer no longer in this item'), { final: true });
     if (!r.ok) throw new Error('HTTP ' + r.status);
   },
@@ -70,15 +70,45 @@ const bumpCounts = (c, fromTab, to) => {
 
 const perfLog = []; // last API calls + route loads, shown in Settings so a slow phone can be diagnosed
 const perfNote = (e) => { perfLog.push({ t: Date.now(), ...e }); if (perfLog.length > 60) perfLog.shift(); };
+/* Every request has a deadline: a stalled mobile connection must end in a visible, retryable error — never in an endless skeleton.
+   Reads get one automatic retry. Errors carry .kind: 'timeout' | 'offline' | 'http'. Limits are overridable (tests): localStorage olxw.apicfg = {"read":ms,"write":ms}. */
+const API_CFG = { read: 12000, write: 20000, retryDelay: 400, slowAfter: 4000, ...(() => { try { return JSON.parse(localStorage.getItem('olxw.apicfg') || '{}'); } catch { return {}; } })() };
+let netWaiting = 0, netWaitTimer = null;
+const netWaitUi = () => {   // one quiet pill while any request has been pending for a while: the app is waiting, not broken
+  let el = document.getElementById('netwait');
+  if (!netWaiting) { clearTimeout(netWaitTimer); netWaitTimer = null; el?.remove(); return; }
+  if (el || netWaitTimer) return;
+  netWaitTimer = setTimeout(() => { netWaitTimer = null; if (!netWaiting || document.getElementById('netwait')) return; el = document.createElement('div'); el.id = 'netwait'; el.textContent = 'Waiting for your Mac…'; document.body.append(el); }, API_CFG.slowAfter);
+};
+/** fetch with a hard deadline that also covers reading the body. Resolves { r, text }; rejects with .kind 'timeout' | 'offline'. */
+async function tfetch(url, init = {}, ms = API_CFG.read) {
+  const ac = new AbortController(); let timedOut = false; const timer = setTimeout(() => { timedOut = true; ac.abort(); }, ms);
+  netWaiting++; netWaitUi();
+  try { const r = await fetch(url, { ...init, signal: ac.signal }); const text = await r.text(); return { r, text }; }
+  catch (e) {
+    throw Object.assign(new Error(timedOut ? `No answer from your Mac after ${Math.round(ms / 1000)} s` : 'Can’t reach your Mac'), { offline: true, kind: timedOut ? 'timeout' : 'offline' });
+  } finally { clearTimeout(timer); netWaiting--; netWaitUi(); }
+}
+const errKind = (e) => (e?.kind === 'timeout' ? 'timed out' : e?.kind === 'offline' ? 'no connection' : e?.status ? 'HTTP ' + e.status : 'error');
 async function api(path, opts = {}) {
-  let r; const t0 = performance.now(); const { fresh, ...rest } = opts;
+  const t0 = performance.now(); const { fresh, timeout, retry, ...rest } = opts;
   const init = rest.body ? { method: 'POST', headers: { 'content-type': 'application/json' }, ...rest, body: JSON.stringify(rest.body) } : { ...rest };
+  const write = (init.method ?? 'GET').toUpperCase() !== 'GET';
   if (fresh || (Date.now() - lastDecisionAt < 120000 && /^\/(overview|status)/.test(path))) init.cache = 'no-cache'; // bypass the service worker's stale-while-revalidate and the HTTP cache
-  try { r = await fetch('/api' + path, init); }
-  catch (e) { perfNote({ k: 'api', path, ms: Math.round(performance.now() - t0), err: 'offline' }); throw Object.assign(new Error('Can’t reach your Mac'), { offline: true }); }
+  const tries = write ? 1 : 1 + (retry ?? 1);   // writes are never repeated automatically (not idempotent)
+  let got;
+  for (let n = 1; ; n++) {
+    try { got = await tfetch('/api' + path, init, timeout ?? (write ? API_CFG.write : API_CFG.read)); break; }
+    catch (e) {
+      perfNote({ k: 'api', path: path.split('?')[0], ms: Math.round(performance.now() - t0), err: e.kind || 'offline' });
+      if (n >= tries) throw e;
+      await new Promise((r) => setTimeout(r, API_CFG.retryDelay));
+    }
+  }
+  const { r, text } = got;
   perfNote({ k: 'api', path: path.split('?')[0], ms: Math.round(performance.now() - t0), status: r.status, sw: !!navigator.serviceWorker?.controller });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok && r.status !== 202) throw Object.assign(new Error(j.error || j.reason || r.statusText), { status: r.status, body: j });
+  let j = {}; try { j = text ? JSON.parse(text) : {}; } catch { /* non-JSON body */ }
+  if (!r.ok && r.status !== 202) throw Object.assign(new Error(j.error || j.reason || r.statusText || 'HTTP ' + r.status), { status: r.status, body: j, kind: 'http' });
   return j;
 }
 function toast(msg, err, action, link) {
@@ -507,7 +537,7 @@ async function viewInboxList() {
 /* ---------- offer page ---------- */
 async function viewOffer(id) {
   app.innerHTML = '<div class="skeleton" style="height:420px"></div>';
-  let d; try { d = await api('/offers/' + id); } catch { app.innerHTML = '<div class="empty-state">Offer not found. <a href="#/">Back</a></div>'; return; }
+  let d; try { d = await api('/offers/' + id); } catch (e) { if (e.status !== 404) throw e; app.innerHTML = '<div class="empty-state">Offer not found. <a href="#/">Back</a></div>'; return; }   // only a real 404 means "not found"; network failures get the retryable error state
   refreshShell();
   const o = d.offer; const arcPhotos = d.archive?.photos?.length ? d.archive.photos : null;
   const photos = arcPhotos ? arcPhotos.map((f) => `/archive/${o.id}/photos/${f}`) : o.photos.length ? o.photos.map((p) => '/photos/' + p) : o.remote_photos;
@@ -547,7 +577,7 @@ async function viewOffer(id) {
 }
 
 /* ---------- archive: every approved offer, kept forever (also after OLX removed the listing) ---------- */
-async function apiList(path) { const r = await fetch('/api' + path); if (!r.ok) throw new Error('HTTP ' + r.status); return { list: await r.json(), total: +(r.headers.get('x-total-count') || 0) }; }
+async function apiList(path) { const { r, text } = await tfetch('/api' + path); if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, kind: 'http' }); return { list: JSON.parse(text), total: +(r.headers.get('x-total-count') || 0) }; }
 async function viewArchive() {
   app.innerHTML = '<div class="skeleton" style="height:300px"></div>';
   const [items, st] = await Promise.all([api('/items-lite'), api('/archive/status')]); refreshShell();
@@ -582,16 +612,19 @@ async function viewArchive() {
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const b64 = (s) => { const p = '='.repeat((4 - (s.length % 4)) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
-const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error('service worker not ready')), 4000))]);
+const within = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + ' did not answer')), ms))]);   // browser promises (worker ready, push subscription) can hang forever on iOS
+const swReady = () => within(navigator.serviceWorker.ready, 4000, 'service worker');
 
-async function pushState() {
-  const st = await api('/push/status').catch(() => null);
+/** Push state from what this device knows (no network) + the server's push config `st` (null while unknown). */
+async function pushLocal() {
   const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-  if (!supported) return { k: isIOS && !isStandalone() ? 'needs-install' : 'unsupported', st };
-  if (!st?.configured) return { k: 'server-off', st };
-  if (Notification.permission === 'denied') return { k: 'denied', st };
-  try { const sub = await (await swReady()).pushManager.getSubscription(); if (sub && Notification.permission === 'granted') return { k: 'enabled', st, sub }; } catch { return { k: 'no-sw', st }; }
-  return { k: 'ready', st };
+  if (!supported) return { k: isIOS && !isStandalone() ? 'needs-install' : 'unsupported' };
+  if (Notification.permission === 'denied') return { k: 'denied' };
+  try {
+    const reg = await within(navigator.serviceWorker.getRegistration(), 2500, 'service worker'); if (!reg) return { k: 'no-sw' };   // no worker registered: say so now instead of waiting for "ready"
+    const sub = await within(reg.pushManager.getSubscription(), 4000, 'push subscription'); if (sub && Notification.permission === 'granted') return { k: 'enabled', sub };
+  } catch { return { k: 'no-sw' }; }
+  return { k: 'ready' };
 }
 async function enablePush(st) {
   const perm = await Notification.requestPermission();           // must run inside the tap handler
@@ -602,11 +635,10 @@ async function enablePush(st) {
 }
 async function resubscribe() { try { const st = await api('/push/status'); if (st.configured && Notification.permission === 'granted') await enablePush(st); } catch { /* user can re-enable in Settings */ } }
 
+/* Settings draws its frame at once (no request needed), shows the last known server data immediately, and fills each panel on its own:
+   ONE request (/api/settings/summary) for all server facts; a slow, failed or half-failed answer costs only the affected panels, each with its own Retry. */
 async function viewSettings() {
-  app.innerHTML = '<div class="skeleton" style="height:260px"></div>';
-  const [ps, status, badge, arch, cc] = await Promise.all([pushState(), api('/status'), api('/badge'), api('/archive/status'), api('/counts-check', { fresh: true }).catch(() => null)]);
-  refreshShell();
-  const msg = {
+  const PUSH_MSG = {
     'needs-install': ['warn', 'Not installed to the Home Screen', 'On iPhone, notifications and the icon badge only work for the installed app. Install it first (steps below), open it from the Home Screen icon, then come back here.'],
     unsupported: ['bad', 'Not supported in this browser', 'This browser has no Web Push support.'],
     'server-off': ['warn', 'Not configured on the server', 'Run <code>npm run push:keys</code> on the Mac and restart the server. Everything else keeps working without it.'],
@@ -614,46 +646,85 @@ async function viewSettings() {
     'no-sw': ['warn', 'Background worker not ready', 'Reload the app once and try again.'],
     ready: ['warn', 'Off', 'Tap the button to allow notifications on this device.'],
     enabled: ['ok', 'Enabled on this device', 'You get one notification per scan with new offers (same mute and throttle rules as email) and the icon badge follows the Inbox.'],
-  }[ps.k];
-  app.innerHTML = `<div class="stack sett fade"><div><h1>Settings</h1><div class="muted">Install, badge and notifications</div></div>
-    <div class="panel"><h2>Notifications</h2>
-      <div class="state ${msg[0]}"><i></i>${msg[1]}</div><p class="muted" style="margin:.5em 0 12px">${msg[2]}</p>
-      <div class="row">${ps.k === 'ready' ? '<button class="btn primary" id="p-on">Enable notifications</button>' : ''}${ps.k === 'enabled' ? '<button class="btn primary" id="p-test">Send test notification</button><button class="btn" id="p-off">Disable on this device</button>' : ''}</div>
-      <p class="muted" style="font-size:12px;margin-top:12px">${ps.st ? `${ps.st.subscriptions} device(s) subscribed · alerts ${ps.st.alerts_enabled ? 'on' : 'off'} · daily digest push ${ps.st.digest_enabled ? 'on' : 'off'}` : ''}</p></div>
+  };
+  const here = () => !!document.getElementById('sett');
+  const wait = '<div class="state warn swait"><i></i>Loading…</div>';
+  const failed = (e, part) => `<div class="state bad sfail"><i></i>Couldn’t load ${part} (${esc(typeof e === 'string' ? e : errKind(e))})</div><button type="button" class="btn sm" data-retry style="margin-top:10px">Retry</button>`;
+  let sum = null; try { sum = JSON.parse(store.get('settings', 'null')); } catch { sum = null; }   // last known answer: shown at once, then refreshed
+  let local = null, lastErr = null, loading = false;
+  app.innerHTML = `<div class="stack sett fade" id="sett"><div><h1>Settings</h1><div class="muted">Install, badge and notifications <span id="s-fresh" class="muted" style="font-size:12px"></span></div></div>
+    <div class="panel"><h2>Notifications</h2><div id="s-push">${wait}</div></div>
     <div class="panel"><h2>Home-screen badge</h2>
       <div class="state ${'setAppBadge' in navigator ? 'ok' : 'warn'}"><i></i>${'setAppBadge' in navigator ? 'Badge API available' : 'Badge API not available here'}</div>
-      <p class="muted" style="margin:.5em 0 0">The badge shows the number of offers waiting for review (currently <b class="mono">${badge.count}</b>) — the same number as the Inbox. It updates when you open the app, after each approve/reject and, with notifications on, when new offers arrive while the app is closed.</p></div>
+      <p class="muted" style="margin:.5em 0 0">The badge shows the number of offers waiting for review (currently <b class="mono" id="s-badge">${lastPending || '…'}</b>) — the same number as the Inbox. It updates when you open the app, after each approve/reject and, with notifications on, when new offers arrive while the app is closed.</p></div>
     <div class="panel"><h2>Install on iPhone</h2><ol><li>Open this address in <b>Safari</b> (over Tailscale).</li><li>Tap <b>Share</b> <span class="mono">⎙</span> → <b>Add to Home Screen</b> → Add.</li><li>Open olx·watch from the new Home Screen icon (not from Safari).</li><li>Come back to Settings → <b>Enable notifications</b> and allow.</li></ol>
       <div class="state ${isStandalone() ? 'ok' : 'warn'}"><i></i>${isStandalone() ? 'Running as installed app' : 'Running in the browser'}</div></div>
-    <div class="panel"><h2>Archive &amp; backups</h2>
-      <div class="state ${arch.incomplete ? 'warn' : 'ok'}"><i></i>${arch.complete} saved copies for ${arch.approved} approved offers${arch.incomplete ? ` · ${arch.incomplete} still saving` : ''}</div>
+    <div class="panel"><h2>Archive &amp; backups</h2><div id="s-arch">${wait}</div></div>
+    <div class="panel"><h2>Network</h2><div class="muted" style="font-size:12.5px;margin-bottom:8px">Run the 20-second test on Wi-Fi and on mobile data and send me both results.</div><a class="btn sm primary" href="/diag.html">Run network test</a><div id="netlog" class="muted" style="font-size:12.5px;margin-top:10px;line-height:1.7">loading last results…</div></div>
+    <div class="panel"><h2>Speed on this device</h2><div id="speed" class="muted" style="font-size:12.5px">measuring…</div><button class="btn sm" id="speed-copy" style="margin-top:10px">Copy report</button></div>
+    <div class="panel"><h2>Email</h2><div id="s-mail">${wait}</div></div></div>`;
+  const ok = (x) => x && !x.error;
+  const draw = () => {
+    if (!here()) return;
+    // a part is: fresh data, last-known data, an error with Retry, or still loading
+    const part = (x, name, html) => (ok(x) ? html(x) : x?.error ? failed(x.error, name) : lastErr && !loading ? failed(lastErr, name) : wait);
+    $('#s-fresh').textContent = loading ? (sum ? '· refreshing…' : '') : lastErr && sum ? `· couldn’t refresh (${errKind(lastErr)}): showing data from ${ago(sum.at)}` : '';
+    const st = ok(sum?.push) ? sum.push : null;
+    const k = local && (local.k === 'needs-install' || local.k === 'unsupported' || local.k === 'denied') ? local.k : !st ? null : !st.configured ? 'server-off' : local?.k ?? null;
+    const m = k && PUSH_MSG[k];
+    $('#s-push').innerHTML = m ? `<div class="state ${m[0]}"><i></i>${m[1]}</div><p class="muted" style="margin:.5em 0 12px">${m[2]}</p>
+      <div class="row">${k === 'ready' ? '<button class="btn primary" id="p-on">Enable notifications</button>' : ''}${k === 'enabled' ? '<button class="btn primary" id="p-test">Send test notification</button><button class="btn" id="p-off">Disable on this device</button>' : ''}</div>
+      <p class="muted" style="font-size:12px;margin-top:12px">${st ? `${st.subscriptions} device(s) subscribed · alerts ${st.alerts_enabled ? 'on' : 'off'} · daily digest push ${st.digest_enabled ? 'on' : 'off'}` : ''}</p>`
+      : !local ? wait : part(sum?.push, 'the notification status', () => wait);
+    if (ok(sum?.badge)) $('#s-badge').textContent = sum.badge.count;
+    $('#s-arch').innerHTML = part(sum?.archive, 'the archive status', (arch) => `<div class="state ${arch.incomplete ? 'warn' : 'ok'}"><i></i>${arch.complete} saved copies for ${arch.approved} approved offers${arch.incomplete ? ` · ${arch.incomplete} still saving` : ''}</div>
       <p class="muted" style="margin:.5em 0">${(arch.bytes / 1e6).toFixed(0)} MB of originals, JSON and pages in <code>${esc(arch.dir)}</code>. Approved offers are never deleted, even when OLX removes the listing.</p>
       <div class="state ${arch.backup?.at ? (arch.backup.ok ? 'ok' : 'bad') : 'warn'}"><i></i>${arch.backup?.at ? `Last backup ${ago(arch.backup.at)} · DB ${(arch.backup.db_bytes / 1e6).toFixed(1)} MB · ${(arch.backup.mirror_bytes / 1e6).toFixed(0)} MB of files${arch.backup.ok ? '' : ' — FAILED: ' + esc(arch.backup.error || '')}` : 'No backup yet (runs daily at 03:15)'}</div>
       <p class="muted" style="margin:.4em 0 10px;font-size:12px">Backup folder: <code>${esc(arch.backup?.dir || '')}</code></p>
-      <div class="row"><button class="btn primary" id="exp-all">Export all approved offers</button><button class="btn" id="bak-now">Back up now</button></div><div id="exp-out" class="muted" style="font-size:12.5px;margin-top:8px"></div></div>
-    <div class="panel"><h2>Network</h2><div class="muted" style="font-size:12.5px;margin-bottom:8px">Run the 20-second test on Wi-Fi and on mobile data and send me both results.</div><a class="btn sm primary" href="/diag.html">Run network test</a><div id="netlog" class="muted" style="font-size:12.5px;margin-top:10px;line-height:1.7">loading last results…</div></div>
-    <div class="panel"><h2>Speed on this device</h2><div id="speed" class="muted" style="font-size:12.5px">measuring…</div><button class="btn sm" id="speed-copy" style="margin-top:10px">Copy report</button></div>
-    <div class="panel"><h2>Email</h2><div class="state ${status.mail.configured ? 'ok' : 'warn'}"><i></i>${status.mail.configured ? 'Configured' : 'Not configured (set RESEND_* in .env)'}</div></div></div>`;
-  (async () => {
+      <div class="row"><button class="btn primary" id="exp-all">Export all approved offers</button><button class="btn" id="bak-now">Back up now</button></div><div id="exp-out" class="muted" style="font-size:12.5px;margin-top:8px"></div>`);
+    $('#s-mail').innerHTML = part(sum?.status, 'the email status', (s) => `<div class="state ${s.mail.configured ? 'ok' : 'warn'}"><i></i>${s.mail.configured ? 'Configured' : 'Not configured (set RESEND_* in .env)'}</div>`);
+    speed();
+  };
+  let cacheInfo = null;
+  const speed = () => {
+    const el = $('#speed'); if (!el) return;
     const nav = performance.getEntriesByType('navigation')[0], paint = Object.fromEntries(performance.getEntriesByType('paint').map((p) => [p.name, Math.round(p.startTime)]));
-    const keys = await (window.caches ? caches.keys() : Promise.resolve([])); let swEntries = 0; for (const k of keys) { try { swEntries += (await (await caches.open(k)).keys()).length; } catch {} }
     const api2 = perfLog.filter((x) => x.k === 'api'), routes = perfLog.filter((x) => x.k === 'route');
     const med = (a) => { const v = a.map((x) => x.ms).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : 0; };
+    const cc = ok(sum?.counts) ? sum.counts : null;
     const lines = [`app load: DOM ready ${nav ? Math.round(nav.domContentLoadedEventEnd) : '?'} ms · first paint ${paint['first-paint'] ?? '?'} ms · first content ${paint['first-contentful-paint'] ?? '?'} ms`,
-      `service worker: ${navigator.serviceWorker?.controller ? 'controlling' : 'not controlling'} · cache entries ${swEntries} (${keys.length} caches)`,
-      `API calls: ${api2.length} · median ${med(api2)} ms · slowest ${Math.max(0, ...api2.map((x) => x.ms))} ms · offline errors ${api2.filter((x) => x.err).length}`,
+      `service worker: ${navigator.serviceWorker?.controller ? 'controlling' : 'not controlling'} · cache entries ${cacheInfo ? `${cacheInfo.entries} (${cacheInfo.caches} caches)` : '…'}`,
+      `API calls: ${api2.length} · median ${med(api2.filter((x) => !x.err))} ms · slowest ${Math.max(0, ...api2.map((x) => x.ms))} ms · failed ${api2.filter((x) => x.err).length}`,
       `screens: ${routes.slice(-6).map((r) => `${r.path.split('/').slice(0, 2).join('/')} ${r.ms} ms`).join(' · ') || '—'}`, `decision queue: ${queue.state().pending} waiting, ${queue.state().sent} synced this session`,
-      cc ? `counts: ${cc.consistent ? 'consistent: yes' : 'consistent: NO'} — ${cc.pending} pending (${Object.entries(cc.parts).map(([k, v]) => k + ' ' + v).join(', ')}); ${cc.out_of_scope_not_counted} out of scope not counted` : 'counts: check unavailable', '',
-      ...api2.slice(-10).map((x) => `${x.path}  ${x.ms} ms${x.err ? ' (offline)' : ''}${x.status && x.status !== 200 ? ' HTTP ' + x.status : ''}`)];
-    api('/netlog?n=6', { fresh: true }).then((rows) => { const e = $('#netlog'); if (!e) return; const f = (v, u = '') => (v == null ? '–' : v + u); e.innerHTML = rows.length ? rows.map((r) => `${esc(ago ? ago(r.at) : r.at.slice(5, 16))} · ${r.network === 'wifi' ? 'Wi-Fi' : r.network === 'mobile' ? 'mobile' : '?'} · ${r.kind === 'session' ? `in use: api median ${f(r.api_med_ms, ' ms')} p90 ${f(r.api_p90_ms, ' ms')} (${f(r.api_n)})` : `rtt ${f(r.rtt_med, ' ms')} · 500 KB ${f(r.dl500_mbps, ' Mbit/s')} · 12× par. slowest ${f(r.par12_max_ms, ' ms')} · ${esc(r.note || '')}`}`).join('<br>') : 'no results yet'; }).catch(() => { const e = $('#netlog'); if (e) e.textContent = 'unavailable'; });
-    const el = $('#speed'); if (el) el.innerHTML = lines.map((l) => esc(l)).join('<br>');
-    $('#speed-copy')?.addEventListener('click', () => { const t = `olx·watch speed report ${new Date().toISOString()}\n${navigator.userAgent}\n` + lines.join('\n'); (navigator.clipboard?.writeText(t) ?? Promise.reject()).then(() => toast('Copied'), () => toast('Copy not available — select the text instead', true)); });
-  })();
-  $('#exp-all')?.addEventListener('click', async (e) => { e.target.disabled = true; $('#exp-out').textContent = 'Exporting…'; try { const r = await api('/export', { method: 'POST', body: { zip: true } }); $('#exp-out').innerHTML = `Done: ${r.offers} offers, ${r.photos} photos<br><code>${esc(r.dir)}</code>${r.zip ? '<br><code>' + esc(r.zip) + '</code>' : ''}<br>Open <b>index.html</b> in that folder (works offline, no server).`; } catch (er) { $('#exp-out').textContent = er.message; } e.target.disabled = false; });
-  $('#bak-now')?.addEventListener('click', async (e) => { e.target.disabled = true; try { const r = await api('/backup', { method: 'POST', body: {} }); toast(r.ok ? `Backup done (${r.files_copied} new files)` : 'Backup failed: ' + r.error, !r.ok); } catch (er) { toast(er.message, true); } e.target.disabled = false; viewSettings(); });
-  $('#p-on')?.addEventListener('click', async (e) => { e.target.disabled = true; try { await enablePush(ps.st); toast('Notifications enabled'); } catch (er) { toast(er.message, true); } viewSettings(); });
-  $('#p-test')?.addEventListener('click', async (e) => { e.target.disabled = true; try { const r = await api('/push/test', { method: 'POST', body: {} }); toast(`Test sent to ${r.sent} device(s)`); } catch (er) { toast(er.message, true); } e.target.disabled = false; });
-  $('#p-off')?.addEventListener('click', async () => { try { const sub = ps.sub; await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); toast('Notifications disabled on this device'); } catch (er) { toast(er.message, true); } viewSettings(); });
+      cc ? `counts: ${cc.consistent ? 'consistent: yes' : 'consistent: NO'} — ${cc.pending} pending (${Object.entries(cc.parts).map(([k, v]) => k + ' ' + v).join(', ')}); ${cc.out_of_scope_not_counted} out of scope not counted` : `counts: ${loading ? 'checking…' : 'check unavailable'}`, '',
+      ...api2.slice(-10).map((x) => `${x.path}  ${x.ms} ms${x.err ? ' (' + x.err + ')' : ''}${x.status && x.status !== 200 ? ' HTTP ' + x.status : ''}`)];
+    el.innerHTML = lines.map((l) => esc(l)).join('<br>'); el._lines = lines;
+  };
+  const load = async (force) => {
+    if (loading) return; loading = true; lastErr = null; draw();
+    try { const s = await api('/settings/summary' + (force ? '?fresh=1' : '')); sum = s; store.set('settings', JSON.stringify(s)); if (ok(s.badge)) setPending(s.badge.count); }
+    catch (e) { lastErr = e; if (sum) for (const k of Object.keys(sum)) if (sum[k]?.error) delete sum[k]; }
+    loading = false; draw();
+  };
+  const netlog = () => api('/netlog?n=6').then((rows) => { const e = $('#netlog'); if (!e) return; const f = (v, u = '') => (v == null ? '–' : v + u); e.innerHTML = rows.length ? rows.map((r) => `${esc(ago(r.at))} · ${r.network === 'wifi' ? 'Wi-Fi' : r.network === 'mobile' ? 'mobile' : '?'} · ${r.kind === 'session' ? `in use: api median ${f(r.api_med_ms, ' ms')} p90 ${f(r.api_p90_ms, ' ms')} (${f(r.api_n)})` : `rtt ${f(r.rtt_med, ' ms')} · 500 KB ${f(r.dl500_mbps, ' Mbit/s')} · 12× par. slowest ${f(r.par12_max_ms, ' ms')} · ${esc(r.note || '')}`}`).join('<br>') : 'no results yet'; })
+    .catch((er) => { const e = $('#netlog'); if (e) { e.innerHTML = `last results unavailable (${esc(errKind(er))}) <button type="button" class="btn sm" id="netlog-retry">Retry</button>`; $('#netlog-retry').onclick = () => { e.textContent = 'loading last results…'; netlog(); }; } });
+  // one delegated handler: the panels are redrawn, the listener is not
+  $('#sett').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.retry !== undefined) return load(true);
+    if (b.id === 'speed-copy') { const t = `olx·watch speed report ${new Date().toISOString()}\n${navigator.userAgent}\n` + ($('#speed')._lines || []).join('\n'); return (navigator.clipboard?.writeText(t) ?? Promise.reject()).then(() => toast('Copied'), () => toast('Copy not available — select the text instead', true)); }
+    if (b.id === 'exp-all') { b.disabled = true; $('#exp-out').textContent = 'Exporting…'; try { const r = await api('/export', { method: 'POST', body: { zip: true }, timeout: 120000 }); $('#exp-out').innerHTML = `Done: ${r.offers} offers, ${r.photos} photos<br><code>${esc(r.dir)}</code>${r.zip ? '<br><code>' + esc(r.zip) + '</code>' : ''}<br>Open <b>index.html</b> in that folder (works offline, no server).`; } catch (er) { if ($('#exp-out')) $('#exp-out').textContent = er.message; } b.disabled = false; return; }
+    if (b.id === 'bak-now') { b.disabled = true; try { const r = await api('/backup', { method: 'POST', body: {}, timeout: 120000 }); toast(r.ok ? `Backup done (${r.files_copied} new files)` : 'Backup failed: ' + r.error, !r.ok); } catch (er) { toast(er.message, true); } return load(true); }
+    if (b.id === 'p-on') { b.disabled = true; try { await enablePush(sum.push); toast('Notifications enabled'); } catch (er) { toast(er.message, true); } local = await pushLocal(); return load(true); }
+    if (b.id === 'p-test') { b.disabled = true; try { const r = await api('/push/test', { method: 'POST', body: {} }); toast(`Test sent to ${r.sent} device(s)`); } catch (er) { toast(er.message, true); } b.disabled = false; return; }
+    if (b.id === 'p-off') { try { const sub = local.sub; await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); toast('Notifications disabled on this device'); } catch (er) { toast(er.message, true); } local = await pushLocal(); return load(true); }
+  });
+  draw();
+  refreshShell().catch(() => {});                                                           // header status line: independent, never blocks the page
+  pushLocal().then((l) => { local = l; draw(); }, () => { local = { k: 'no-sw' }; draw(); });   // device-side push state: no network
+  (async () => { try { const keys = await within(window.caches ? caches.keys() : Promise.resolve([]), 3000, 'cache storage'); let n = 0; for (const k of keys) { try { n += (await (await caches.open(k)).keys()).length; } catch {} } cacheInfo = { entries: n, caches: keys.length }; } catch { cacheInfo = { entries: '?', caches: '?' }; } speed(); })();
+  netlog();
+  load();   // not awaited: the route is "done" as soon as the frame is on screen
 }
 
 /* ---------- service worker (strictly optional: the app never depends on it) + install hint ---------- */
@@ -681,8 +752,9 @@ setupPWA(); setupPull();
 syncHeaderHeight(); addEventListener('resize', syncHeaderHeight);
 
 /* ---------- router ---------- */
+let routeSeq = 0;
 async function viewRoute() {
-  cleanup(); const tRoute = performance.now();
+  cleanup(); const tRoute = performance.now(); const seq = ++routeSeq;
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b, c] = h.split('/');
   document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === 'settings' ? 'settings' : a === 'archive' ? 'archive' : a === '' || a === 'item' ? 'dash' : '')));
@@ -697,9 +769,10 @@ async function viewRoute() {
     else if (a === 'settings') await viewSettings();
     else await viewDashboard();
   } catch (e) {
+    if (seq !== routeSeq) return;   // the user already moved on: a late failure of the old view must not replace the new one
     app.innerHTML = e.offline
-      ? `<div class="empty-state"><h2 style="margin-bottom:8px">Can’t reach your Mac</h2><p>Is the Mac awake and online, and is Tailscale connected on this phone?</p><button class="btn primary" id="retry">Retry</button></div>`
-      : `<div class="empty-state">Something went wrong: ${esc(e.message)}</div>`;
+      ? `<div class="empty-state" data-err="${esc(e.kind || 'offline')}"><h2 style="margin-bottom:8px">${e.kind === 'timeout' ? 'Your Mac is not answering' : 'Can’t reach your Mac'}</h2><p>${e.kind === 'timeout' ? esc(e.message) + ' — the connection is very slow or stalled.' : 'Is the Mac awake and online, and is Tailscale connected on this phone?'}</p><button class="btn primary" id="retry">Retry</button> <a class="btn" href="/diag.html" style="margin-left:6px">Network test</a></div>`
+      : `<div class="empty-state" data-err="${esc(e.kind || 'error')}"><h2 style="margin-bottom:8px">Something went wrong</h2><p>${esc(e.message)}${e.status ? ` (HTTP ${e.status})` : ''}</p><button class="btn primary" id="retry">Retry</button></div>`;
     $('#retry')?.addEventListener('click', viewRoute);
   }
   perfNote({ k: 'route', path: location.hash.slice(1) || '/', ms: Math.round(performance.now() - tRoute) });

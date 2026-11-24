@@ -266,14 +266,27 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
 
   // Consistency check: every endpoint that shows a pending number, compared with a direct SQL count (rule: see PENDING_SQL in core/alerts.ts)
-  app.get('/api/counts-check', async (c) => {
+  const countsCheck = async () => {
     const get = async (u: string) => (await app.request(u, { headers: { 'cache-control': 'no-cache' } })).json() as Promise<any>;
     const sql = (db.prepare(`SELECT COUNT(*) c FROM offer_items WHERE status='pending' AND out_of_scope=0`).get() as any).c as number;
     const [ov, badge, inbox, lite] = await Promise.all([get('/api/overview?range=30d'), get('/api/badge'), get('/api/inbox'), get('/api/items-lite')]);
     const perItem = (db.prepare('SELECT id FROM items').all() as any[]).reduce((a, i) => a + counts(i.id).pending, 0);
     const parts = { sql, overview_tile: ov.stats.pending, overview_items: ov.items.reduce((a: number, i: any) => a + i.counts.pending, 0), badge: badge.count, inbox: inbox.total, items_lite: lite.reduce((a: number, i: any) => a + i.pending, 0), per_item: perItem };
     const br = pendingBreakdown(db);
-    return c.json({ consistent: Object.values(parts).every((v) => v === sql), pending: sql, parts, out_of_scope_not_counted: br.out_of_scope, gone_in_scope: br.gone_in_scope, rule: 'pending = status pending and in scope (out-of-scope offers are not counted; gone offers still are)' });
+    return { consistent: Object.values(parts).every((v) => v === sql), pending: sql, parts, out_of_scope_not_counted: br.out_of_scope, gone_in_scope: br.gone_in_scope, rule: 'pending = status pending and in scope (out-of-scope offers are not counted; gone offers still are)' };
+  };
+  app.get('/api/counts-check', async (c) => c.json(await countsCheck()));
+  // Settings in ONE request (the page used to need five, and any single stalled one blanked it on a mobile link). Every part is computed
+  // independently: a failing part becomes { error } and the others still arrive. Memoised briefly per data version.
+  let settingsMemo: { ver: number; at: number; body: any } | null = null;
+  app.get('/api/settings/summary', async (c) => {
+    if (c.req.query('fresh') === undefined && settingsMemo && settingsMemo.ver === dataVersion() && Date.now() - settingsMemo.at < 5000) return c.json(settingsMemo.body);
+    const part = async (fn: () => any) => { try { return await fn(); } catch (e) { log('warn', 'settings summary part failed', { error: String(e) }); return { error: (e as Error).message || 'failed' }; } };
+    const ver = dataVersion();
+    const body = { at: nowIso(), status: await part(() => ({ mail: mailStatus(db, mailCfg) })), badge: await part(() => ({ count: pendingCount(db) })),
+      archive: await part(() => ({ ...archiveStats(db), backup: backupStatus(db) })), push: await part(() => pushStatus(db, push.cfg)), counts: await part(countsCheck) };
+    settingsMemo = { ver, at: Date.now(), body };
+    return c.json(body);
   });
   // badge / inbox number: pending offers awaiting review (identical to the Inbox count)
   app.get('/api/badge', (c) => c.json({ count: pendingCount(db) }));

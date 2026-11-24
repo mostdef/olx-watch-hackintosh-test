@@ -207,7 +207,7 @@ export async function viewWizard(ctx, itemId) {
   }
   async function del() {
     if (!confirm(`Delete "${it.name}" and its offer links? Price history of its offers is removed with them.`)) return;
-    await fetch('/api/items/' + itemId, { method: 'DELETE' }); location.hash = '#/';
+    await api('/items/' + itemId, { method: 'DELETE' }); location.hash = '#/';
   }
   render();
 }

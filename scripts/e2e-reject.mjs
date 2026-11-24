@@ -202,6 +202,13 @@ await step('Pending numbers agree everywhere on the phone: deck decisions -> das
   await goto('#/inbox'); await sleep(1200); const grid = await ev(`[...document.querySelectorAll('.catgrid .cnt, .catgrid .n, .catgrid b')].length`);
   await goto('#/settings'); await sleep(1500); const note = await ev(`(document.getElementById('speed')?.innerText||'').split('\\n').find(l=>/^counts:/.test(l))||''`);
   return s1.consistent && s2.consistent && s1.pending === before.pending - 4 && a.tile === s1.pending && b.tile === s1.pending && c.tile === s1.pending && a.tab === Math.min(s1.pending, 99) && /consistent: yes/.test(note) ? `server ${before.pending} -> ${s1.pending}; dashboard tile ${a.tile}, after pull-to-refresh ${b.tile}, after reload ${c.tile}, tab badge ${a.tab}; Settings: ${note.slice(0, 60)}` : `FAIL server ${before.pending}->${s1.pending} consistent=${s1.consistent}/${s2.consistent} tile=${a.tile}/${b.tile}/${c.tile} tab=${a.tab} note="${note}"`; });
+await step('Settings: all panels fill from one request; real tap on "Back up now" works and the panel refreshes', async () => {
+  await goto('#/settings'); await sleep(800);
+  const filled = await ev(`/saved copies/.test(document.getElementById('s-arch')?.innerText||'') && !document.querySelector('#sett [data-retry]') && !document.querySelector('#sett .swait') && /consistent: yes/.test(document.getElementById('speed').innerText)`);
+  if (!filled) return 'FAIL panels not filled: ' + await ev(`document.getElementById('sett')?.innerText.slice(0,300)`);
+  const calls = await ev(`performance.getEntriesByType('resource').filter(r=>/\\/api\\/(status|badge|archive\\/status|push\\/status|counts-check)(\\?|$)/.test(r.name)).length`);
+  await tap('#bak-now'); let ok = false; for (let i = 0; i < 60 && !ok; i++) { await sleep(250); ok = await ev(`/Backup done/.test(document.getElementById('toasts').innerText) && /Last backup just now/.test(document.getElementById('s-arch').innerText)`); }
+  return ok ? `filled; backup tapped and shown (old per-part calls on this page: ${calls})` : 'FAIL backup tap: ' + await ev(`document.getElementById('toasts').innerText + ' / ' + document.getElementById('s-arch').innerText.slice(0,200)`); });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

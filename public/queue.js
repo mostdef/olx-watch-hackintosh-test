@@ -15,7 +15,7 @@ export function createQueue({ post, storage, setTimer = setTimeout, now = () => 
       try { await post(it); items.shift(); save(); sent++; fails = 0; lastError = null; emit(); }
       catch (e) {
         if (e && e.final) { items.shift(); save(); dropped.push({ it, error: String(e.message || e) }); emit(); continue; } // server said no (gone/invalid): never retry
-        fails++; lastError = String((e && e.message) || e); it.tries = (it.tries || 0) + 1; if (it.tries >= 12 && !(e instanceof TypeError)) { items.shift(); save(); dropped.push({ it, error: lastError }); fails = 0; emit(); continue; }   // a server-side poison entry must not block everything behind it
+        fails++; lastError = String((e && e.message) || e); it.tries = (it.tries || 0) + 1; if (it.tries >= 12 && !(e instanceof TypeError || e.offline)) { items.shift(); save(); dropped.push({ it, error: lastError }); fails = 0; emit(); continue; }   // a server-side poison entry must not block everything behind it
         emit();
         timer = setTimer(() => { timer = null; busy = false; pump(); }, backoff[Math.min(fails - 1, backoff.length - 1)]); return;
       }

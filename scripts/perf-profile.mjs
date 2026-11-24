@@ -87,7 +87,7 @@ console.log(`\nprofile: iPhone UA 390x844, CPU 4x, network ${NET} via slow proxy
 console.table(rows);
 console.log('approve in inbox:', act);
 // budgets (throttled profile)
-const B = { 'dashboard (warm)': { 'interactive ms': 1500 }, 'inbox grid (warm)': { 'first content ms': 1000 }, 'inbox (list)': { 'first content ms': 1000 }, 'deck (first card)': { 'first content ms': 1500 } };
+const B = { 'dashboard (warm)': { 'interactive ms': 1500 }, 'inbox grid (warm)': { 'first content ms': 1000 }, 'inbox (list)': { 'first content ms': 1000 }, 'deck (first card)': { 'first content ms': 1500 }, settings: { 'first content ms': 1000, 'api calls': 4 } };
 let bad = 0; for (const r of rows) for (const [k, v] of Object.entries(B[r.scenario] ?? {})) if (r[k] > v) { bad++; console.log(`OVER BUDGET: ${r.scenario} ${k} = ${r[k]} > ${v}`); }
 const a = JSON.parse(act || '{}'); if (a.ui_ms > 250) { bad++; console.log(`OVER BUDGET: approve UI latency ${a.ui_ms} ms > 300`); }
 await send('Browser.close').catch(() => {}); chrome.kill(); srv.kill(); proxy.close();

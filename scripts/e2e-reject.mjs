@@ -213,6 +213,41 @@ await step('Settings: all panels fill from one request; real tap on "Back up now
   const calls = await ev(`performance.getEntriesByType('resource').filter(r=>/\\/api\\/(status|badge|archive\\/status|push\\/status|counts-check)(\\?|$)/.test(r.name)).length`);
   await tap('#bak-now'); let ok = false; for (let i = 0; i < 60 && !ok; i++) { await sleep(250); ok = await ev(`/Backup done/.test(document.getElementById('toasts').innerText) && /Last backup just now/.test(document.getElementById('s-arch').innerText)`); }
   return ok ? `filled; backup tapped and shown (old per-part calls on this page: ${calls})` : 'FAIL backup tap: ' + await ev(`document.getElementById('toasts').innerText + ' / ' + document.getElementById('s-arch').innerText.slice(0,200)`); });
+
+// ---- Dashboard: reorder the tracked items (long-press drag, scroll safety, edit-mode arrows, persistence) ----
+const dashIds = () => ev(`[...document.querySelectorAll('#cards [data-id]')].map(c=>+c.dataset.id)`);
+const centerOf = (sel, nth = 0) => ev(`(()=>{const e=document.querySelectorAll(${JSON.stringify(sel)})[${nth}]; e.scrollIntoView({block:'center'}); const b=e.getBoundingClientRect(); return {x:b.left+b.width/2,y:b.top+b.height/2}})()`);
+const serverOrder = async () => (await api('/overview?range=30d')).items.map((i) => i.id);
+const settle = async () => { await ev('1'); for (let i = 0; i < 20; i++) { if (!(await ev(`!!document.getElementById('syncpill')`))) break; await sleep(300); } };
+await step('Dashboard order: vertical scroll never lifts a card or opens an item', async () => {
+  await ev("localStorage.removeItem('olxw.inbox')"); await goto('#/'); await sleep(1200);
+  const before = await ev('location.hash'); const c = await centerOf('#cards [data-id] .big', 0); const y0 = await ev('scrollY');
+  await swipe(c.x, c.y, c.x, c.y - 140, 160, 8); await sleep(500);
+  const lifted = await ev(`!!document.querySelector('.ord-lift')`), hash = await ev('location.hash'), y1 = await ev('scrollY');
+  return !lifted && hash === before && y1 > y0 ? `scrolled ${y1 - y0}px, no card lifted, still ${hash}` : `FAIL lifted=${lifted} hash=${hash} scroll ${y0}->${y1}`; });
+await step('Dashboard order: long-press then drag a card to another place, drop does not open the item, order persists after reload', async () => {
+  await goto('#/'); await sleep(1200); const ids0 = await dashIds(); if (ids0.length < 3) return 'skip (needs 3 items)';
+  const c0 = await centerOf('#cards [data-id] .big', 0); await ev('window.scrollTo(0,0)'); const a = await centerOf('#cards [data-id] .big', 0);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: a.x, y: a.y }] }); await sleep(450);
+  const lifted = await ev(`!!document.querySelector('.ord-lift') && !!document.querySelector('.ord-ph')`);
+  const t = await centerOf('#cards [data-id]', 2); await ev('1'); const a2 = await ev(`(()=>{const e=document.querySelector('.ord-lift').getBoundingClientRect(); return {x:e.left+e.width/2,y:e.top+60}})()`);
+  const dy = t.y - a.y; for (let i = 1; i <= 10; i++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: a.x, y: Math.min(800, Math.max(60, a.y + (dy * i) / 10)) }] }); await sleep(30); }
+  await sleep(250); const mid = await ev(`document.querySelectorAll('#cards .ord-card').length`);
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(900);
+  const ids1 = await dashIds(), hash = await ev('location.hash'); await settle(); await sleep(600);
+  const srv = await serverOrder(); await goto('#/'); await sleep(1200); const ids2 = await dashIds();
+  const moved = ids1[0] !== ids0[0] && ids1.length === ids0.length, same = JSON.stringify(ids1) === JSON.stringify(srv) && JSON.stringify(ids2) === JSON.stringify(srv);
+  void c0; void a2; void mid;
+  return lifted && moved && same && /^#\/?$/.test(hash) ? `lifted after 450 ms, order ${ids0.join(',')} -> ${ids1.join(',')}, no navigation, server+reload agree` : `FAIL lifted=${lifted} moved=${moved} same=${same} hash=${hash} ids0=${ids0} ids1=${ids1} srv=${srv} ids2=${ids2}`; });
+await step('Dashboard order: Edit order mode with arrow buttons, Reset order restores the standard order', async () => {
+  await goto('#/'); await sleep(1200); const ids0 = await dashIds(); await tap('#ord-edit'); await sleep(300);
+  const handles = await ev(`[...document.querySelectorAll('.ord-ctl')].every(e=>getComputedStyle(e).display!=='none')`);
+  await tap('#cards [data-id] .ord-dn', 0); await sleep(500); const ids1 = await dashIds(); await tap('#cards [data-id] .ord-up', 1); await sleep(500); const ids2 = await dashIds();
+  await tap('#ord-edit'); await sleep(300); const done = await ev(`document.getElementById('ord-edit').textContent`); await settle(); await sleep(500); const srv = await serverOrder();
+  const resetVisible = await ev(`!document.getElementById('ord-reset').hidden`); await tap('#ord-reset'); await sleep(1500); const idsR = await dashIds(), srvR = await serverOrder();
+  const down = ids1[1] === ids0[0] && ids1[0] === ids0[1], back = JSON.stringify(ids2) === JSON.stringify(ids0), std = JSON.stringify(idsR) === JSON.stringify([...idsR].sort((x, y) => x - y)) && JSON.stringify(srvR) === JSON.stringify(idsR);
+  return handles && down && back && done === 'Edit order' && JSON.stringify(srv) === JSON.stringify(ids2) && resetVisible && std ? `arrows moved ${ids0.slice(0, 2)} -> ${ids1.slice(0, 2)} -> ${ids2.slice(0, 2)}, Done leaves edit mode, reset -> ${idsR.join(',')}` : `FAIL handles=${handles} down=${down} back=${back} done=${done} resetVisible=${resetVisible} std=${std} srv=${srv} ids2=${ids2}`; });
+await step('Order does not disturb counts: counts-check stays consistent', async () => { const cc = await api('/counts-check'); return cc.consistent ? 'consistent' : 'FAIL ' + JSON.stringify(cc.parts); });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

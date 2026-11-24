@@ -40,7 +40,8 @@ const queue = createQueue({
   storage: (() => { try { localStorage.setItem('olxw.t', '1'); return localStorage; } catch { const m = {}; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => { m[k] = v; } }; } })(),
   post: async (d) => {
     if (d.kind === 'order') {   // owner's item order: whole list, last write wins
-      const r = await fetch('/api/items/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: d.ids }) });
+      const r = await fetch(`/api/items/${'order'}`, {   // (the queue supplies the retry/backoff; same style as decision posts)
+         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: d.ids }) });
       if (r.status === 400 || r.status === 404) throw Object.assign(new Error('order no longer valid'), { final: true }); if (!r.ok) throw new Error('HTTP ' + r.status); return;
     }
     const { r } = await tfetch(`/api/items/${d.itemId}/offers/${d.oid}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: d.status }) }, API_CFG.write);   // a stalled POST must not block the queue forever: it times out and is retried

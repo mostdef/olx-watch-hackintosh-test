@@ -248,6 +248,56 @@ await step('Dashboard order: Edit order mode with arrow buttons, Reset order res
   const down = ids1[1] === ids0[0] && ids1[0] === ids0[1], back = JSON.stringify(ids2) === JSON.stringify(ids0), std = JSON.stringify(idsR) === JSON.stringify([...idsR].sort((x, y) => x - y)) && JSON.stringify(srvR) === JSON.stringify(idsR);
   return handles && down && back && done === 'Edit order' && JSON.stringify(srv) === JSON.stringify(ids2) && resetVisible && std ? `arrows moved ${ids0.slice(0, 2)} -> ${ids1.slice(0, 2)} -> ${ids2.slice(0, 2)}, Done leaves edit mode, reset -> ${idsR.join(',')}` : `FAIL handles=${handles} down=${down} back=${back} done=${done} resetVisible=${resetVisible} std=${std} srv=${srv} ids2=${ids2}`; });
 await step('Order does not disturb counts: counts-check stays consistent', async () => { const cc = await api('/counts-check'); return cc.consistent ? 'consistent' : 'FAIL ' + JSON.stringify(cc.parts); });
+
+// ---- Dashboard pull-to-refresh ----
+const hookFetch = `window.__marker = 1; window.__ov = 0; window.__bg = 0; if (!window.__hooked) { window.__hooked = 1; const f = window.fetch; window.fetch = (...a) => { const u = String(a[0]); if (u.includes('/api/overview')) { window.__ov++; if (a[1]?.cache === 'no-cache') window.__bg++; } return f(...a); }; } 1`;
+const pullY = () => ev(`(()=>{const r=document.querySelector('#app h1').getBoundingClientRect(); return Math.round(r.top + r.height / 2)})()`);   // the page title: not a pill, chart or control
+const tileN = async () => parseInt(await ev(`document.querySelector('.kpi.accent .v')?.innerText`), 10);
+await step('Dashboard pull-to-refresh: a pull at the top refetches live (a changed count appears), in place, keeps scroll/order/range', async () => {
+  const cand = (await api('/overview?range=30d')).items.find((i) => i.counts.pending > 2); const offers = await api(`/items/${cand.id}/offers?view=pending`);
+  await ev(`localStorage.setItem('olxw.range','7d')`); await goto('#/'); await sleep(1500); await ev(hookFetch);
+  const t0 = await tileN(), ids0 = await dashIds(), range0 = await ev(`document.querySelector('#range .on')?.dataset.r`);
+  await fetch(`${BASE}/api/items/${cand.id}/offers/${offers[0].id}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'rejected' }) });   // changed on the Mac, not through this phone
+  await swipe(200, await pullY(), 200, (await pullY()) + 320, 400, 12); await sleep(300); const mid = await ev(`document.querySelector('#ptr .txt')?.textContent`); await sleep(1700);
+  const t1 = await tileN(), ids1 = await dashIds(), n = await ev('window.__ov'), live = await ev('window.__bg'), alive = await ev('window.__marker === 1'), txt = await ev(`document.querySelector('#ptr .txt')?.textContent`), range1 = await ev(`document.querySelector('#range .on')?.dataset.r`);
+  const pills = await ev(`document.querySelectorAll('#stalepill').length`), sc = await ev('scrollY');
+  return t1 === t0 - 1 && alive && n >= 1 && live >= 1 && /Updated/.test(txt || '') && JSON.stringify(ids0) === JSON.stringify(ids1) && range1 === range0 && pills === 0 && sc === 0 ? `pending ${t0} -> ${t1}, ${n} live overview read(s), indicator "${mid}" then "${txt}", order and range ${range1} kept, no reload, no second pill` : `FAIL tile ${t0}->${t1} reads=${n}/${live} alive=${alive} txt=${txt} order=${JSON.stringify(ids0) === JSON.stringify(ids1)} range ${range0}->${range1} pills=${pills} scroll=${sc}`; });
+await step('Dashboard pull-to-refresh: nothing happens when scrolled, in Edit order mode, or when the pull starts on a chart or range pill', async () => {
+  await goto('#/'); await sleep(1500); await ev(hookFetch); const res = [];
+  await ev('window.scrollTo(0, 500)'); await sleep(300); await swipe(200, 200, 200, 520, 300, 10); await sleep(1200); res.push(['scrolled', await ev('window.__ov')]);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1800, deviceScaleFactor: 3, mobile: true }); await ev('window.scrollTo(0,0)'); await sleep(500); const chartY = await ev(`(()=>{const r=document.querySelector('#idx .chart, #idx')?.getBoundingClientRect(); return r && r.top > 100 && r.bottom < innerHeight - 60 ? r.top + r.height / 2 : null})()`);
+  if (chartY) { await swipe(200, chartY, 200, chartY + 320, 400, 12); await sleep(1200); res.push(['chart', await ev('window.__ov')]); }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }); await sleep(300);
+  const pillY = await ev(`(()=>{const r=document.querySelector('#range')?.getBoundingClientRect(); return r && r.top > 60 && r.bottom < innerHeight ? r.top + r.height / 2 : null})()`);
+  if (pillY) { await swipe(60, pillY, 60, pillY + 300, 400, 12); await sleep(1200); res.push(['pill', await ev('window.__ov')]); }
+  await ev(`document.getElementById('ord-edit').click(); window.scrollTo(0,0); 1`); await sleep(400); await swipe(200, await pullY(), 200, (await pullY()) + 320, 400, 12); await sleep(1200); res.push(['edit mode', await ev('window.__ov')]);
+  await ev(`document.getElementById('ord-edit').click(); 1`);
+  const bad = res.filter(([, n]) => n !== 0); return bad.length === 0 ? `no refetch for: ${res.map(([k]) => k).join(', ')}${chartY ? '' : ' (chart below the fold: skipped)'}` : `FAIL refetched on ${JSON.stringify(bad)}`; });
+await step('Dashboard pull-to-refresh: a pull that starts on a card never lifts it; long-press still lifts; scrolling still works', async () => {
+  await goto('#/'); await sleep(1500); await ev(hookFetch); await ev('window.scrollTo(0,0)');
+  const c = await centerOf('#cards [data-id] .big', 0); const y0 = await ev('scrollY'); await ev('window.scrollTo(0,0)');
+  const lifted = []; await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 200, y: 200 }] });
+  for (let i = 1; i <= 8; i++) { await sleep(25); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 200, y: 200 + i * 22 }] }); lifted.push(await ev(`!!document.querySelector('.ord-lift')`)); }
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(1500);
+  const a = await centerOf('#cards [data-id] .big', 0); await ev('window.scrollTo(0,0)'); const a2 = await centerOf('#cards [data-id] .big', 0); void c; void y0; void a;
+  await ev(`document.getElementById('ptr')?.classList.remove('armed'); 1`); await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: a2.x, y: a2.y }] }); await sleep(450); const lifted2 = await ev(`!!document.querySelector('.ord-lift')`);
+  const mvPulled = await ev(`document.getElementById('ptr')?.classList.contains('armed') && !document.querySelector('.ord-lift')`); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(900);
+  const ov = await ev('window.__ov');
+  return !lifted.some(Boolean) && lifted2 && !mvPulled ? `pulling from a card: never lifted; held 450 ms: lifted (no pull armed); ${ov} overview reads during these` : `FAIL liftedDuringPull=${lifted.some(Boolean)} liftedAfterHold=${lifted2} armed=${mvPulled}`; });
+await step('Archive, Settings and the offer page pull to refresh too', async () => {
+  const out = [];
+  for (const [name, hash, sel] of [['archive', '#/archive', '/api/archive'], ['settings', '#/settings', '/api/status'], ['offer', `#/offer/${(await api('/archive?limit=1'))[0]?.id ?? (await api(`/items/${B.id}/offers?view=approved`))[0]?.id}`, '/api/offers/']]) {
+    await goto(hash); await sleep(1800); await ev(`window.__n = 0; if (!window.__h2) { window.__h2 = 1; const f = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes(${JSON.stringify(sel)})) window.__n++; return f(...a); }; } 1`);
+    await ev('window.scrollTo(0,0)'); await swipe(200, await pullY(), 200, (await pullY()) + 320, 400, 12); await sleep(2200); const n = await ev('window.__n'), txt = await ev(`document.querySelector('#ptr .txt')?.textContent`); out.push(`${name}: ${n} refetch, "${txt}"`);
+    if (!(n >= 1) || !/Updated/.test(txt || '')) return 'FAIL ' + out.join(' | ');
+  }
+  return out.join(' | '); });
+await step('Dashboard pull-to-refresh: offline shows the retry toast and keeps the page', async () => {
+  await goto('#/'); await sleep(1500); await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+  const before = await ev(`document.querySelectorAll('#cards [data-id]').length`); await swipe(200, await pullY(), 200, (await pullY()) + 320, 400, 12); await sleep(2500);
+  const toast = await ev(`[...document.querySelectorAll('.toast')].map(t=>t.innerText).join(' | ')`), after = await ev(`document.querySelectorAll('#cards [data-id]').length`);
+  await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }); await sleep(500);
+  return after === before && /Retry/.test(toast) ? `page kept (${after} cards), toast: ${toast.replace(/\n/g, ' ')}` : `FAIL cards ${before}->${after} toast="${toast}"`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

@@ -125,12 +125,13 @@ async function tfetch(url, init = {}, ms = API_CFG.read, bg = false) {
   } finally { clearTimeout(timer); if (!bg) { netWaiting--; netWaitUi(); } }
 }
 const errKind = (e) => (e?.kind === 'timeout' ? 'timed out' : e?.kind === 'offline' ? 'no connection' : e?.status ? 'HTTP ' + e.status : 'error');
+let forceFresh = false;   // set during a pull-to-refresh of a whole screen: every read bypasses the saved-data layer, the service worker and the HTTP cache
 async function api(path, opts = {}) {
   const t0 = performance.now(); const { fresh, timeout, retry, live, bg, raw, ...rest } = opts;
   const init = rest.body ? { method: 'POST', headers: { 'content-type': 'application/json' }, ...rest, body: JSON.stringify(rest.body) } : { ...rest };
   const write = (init.method ?? 'GET').toUpperCase() !== 'GET', cacheable = !write && CACHEABLE.test(path);
   if (cacheable && !live) { const text = cacheRead(path); if (text !== undefined) { try { return JSON.parse(text); } catch { /* unreadable entry: fetch it */ } } }
-  if (fresh) init.cache = 'no-cache'; // explicit refresh: revalidate with the server, not the HTTP cache
+  if (fresh || forceFresh) init.cache = 'no-cache'; // explicit refresh: revalidate with the server, not the HTTP cache
   const tries = write ? 1 : 1 + (retry ?? 1);   // writes are never repeated automatically (not idempotent)
   let got;
   for (let n = 1; ; n++) {
@@ -289,14 +290,15 @@ function setupPull() {
   const pull = createPull(cfg); const el = document.createElement('div'); el.id = 'ptr'; el.innerHTML = '<div class="pill-ptr"><span class="arr">↓</span><span class="txt">Pull to refresh</span></div>'; document.body.append(el);
   const pill = el.querySelector('.pill-ptr'), txt = el.querySelector('.txt'), arr = el.querySelector('.arr');
   const hscroll = (t) => { for (let n = t; n && n !== document.body; n = n.parentElement) { if (n.scrollWidth > n.clientWidth + 2 && /(auto|scroll)/.test(getComputedStyle(n).overflowX)) return true; } return false; };
-  const blocked = (t) => !refresher || refreshing || !!document.getElementById('sheet') || !!document.getElementById('viewer') || document.body.classList.contains('deck-open') || !!t.closest?.('input,textarea,select,.chart,.seg,.tabs,.thumbs,.chips,.catlist');
+  const blocked = (t) => !refresher || refreshing || !!document.getElementById('sheet') || !!document.getElementById('viewer') || document.body.classList.contains('deck-open') || document.body.classList.contains('ord-dragging') || !!document.querySelector('.sortable.ord-edit') || !!t.closest?.('input,textarea,select,.chart,.seg,.tabs,.thumbs,.chips,.catlist');
   let onMove = null, onEnd = null;
   const draw = (off, armed) => { pill.style.transition = 'none'; pill.style.transform = `translate3d(0,${off - 56}px,0)`; pill.style.opacity = String(Math.min(1, off / 36)); el.classList.toggle('armed', armed); arr.textContent = '↓'; txt.textContent = armed ? 'Release to refresh' : 'Pull to refresh'; };
   const settle = (to, op) => { pill.style.transition = 'transform .25s cubic-bezier(.2,.8,.2,1), opacity .2s'; pill.style.transform = `translate3d(0,${to}px,0)`; pill.style.opacity = op; };
   const detach = () => { if (onMove) document.removeEventListener('touchmove', onMove); if (onEnd) { document.removeEventListener('touchend', onEnd); document.removeEventListener('touchcancel', onEnd); } onMove = onEnd = null; };
   document.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1 || !pull.start({ y: e.touches[0].clientY, scrollTop: window.scrollY, blocked: blocked(e.target), inHScroll: hscroll(e.target) })) return;
-    onMove = (ev) => { const r = pull.move({ y: ev.touches[0].clientY }); if (!r.active) { detach(); return; } if (r.offset > 0) { if (ev.cancelable) ev.preventDefault(); draw(r.offset, r.armed); } };   // non-passive ONLY while a pull is active
+    onMove = (ev) => { if (document.body.classList.contains('ord-dragging')) { pull.cancel(); detach(); settle(-56, 0); return; }   // a card was lifted (long-press): that is a drag, never a pull
+      const r = pull.move({ y: ev.touches[0].clientY }); if (!r.active) { detach(); return; } if (r.offset > 0) { if (ev.cancelable) ev.preventDefault(); draw(r.offset, r.armed); } };   // non-passive ONLY while a pull is active
     onEnd = async () => { detach(); const r = pull.end(); if (r.refresh) { arr.textContent = '↓'; txt.textContent = 'Refreshing…'; settle(0, 1); await doRefresh(); } else settle(-56, 0); };
     document.addEventListener('touchmove', onMove, { passive: false }); document.addEventListener('touchend', onEnd); document.addEventListener('touchcancel', onEnd);
   }, { passive: true });
@@ -626,7 +628,7 @@ async function viewOffer(id) {
 /* ---------- archive: every approved offer, kept forever (also after OLX removed the listing) ---------- */
 async function apiList(path, { live, bg, raw } = {}) {   // list + total from a header; saved as one "L:" entry
   if (!live) { const c = cacheRead('L:' + path); if (c !== undefined) { try { return JSON.parse(c); } catch { /* fetch it */ } } }
-  const { r, text } = await tfetch('/api' + path, {}, API_CFG.read, !!bg); if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, kind: 'http' });
+  const { r, text } = await tfetch('/api' + path, forceFresh ? { cache: 'no-cache' } : {}, API_CFG.read, !!bg); if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, kind: 'http' });
   const out = { list: JSON.parse(text), total: +(r.headers.get('x-total-count') || 0) }, packed = JSON.stringify(out); DC.put('L:' + path, packed); return raw ? packed : out;
 }
 async function viewArchive() {
@@ -855,6 +857,15 @@ function runView(a, b, c) {
   if (a === 'settings') return viewSettings();
   return viewDashboard();
 }
+/** Pull-to-refresh for whole screens (Dashboard, Archive, Settings, offer page): wait for queued decisions, check the Mac answers (a failure keeps the page and shows the Retry toast),
+ *  then redraw the same route with every read live, in place (no fade, same scroll, same range/order/edit state held by the view). The pull indicator is the only indicator. */
+async function liveRefresh() {
+  stalePill(null);
+  if (queue.state().pending) await queue.drained(2500).catch(() => {});
+  forceFresh = true;
+  try { await api('/status', { fresh: true, live: true, retry: 0 }); swapWith = { fresh: null, live: true, y: scrollY }; await viewRoute(); }
+  finally { forceFresh = false; }
+}
 async function viewRoute() {
   cleanup(); const tRoute = performance.now(); const seq = ++routeSeq; const swap = swapWith; swapWith = null; if (!swap) { stalePill(null); delete app.dataset.reval; }
   const h = location.hash.replace(/^#\/?/, '');
@@ -863,7 +874,7 @@ async function viewRoute() {
   const paint = async (opts) => { const ph = (phase = { used: new Map(), fresh: null, ...opts }); try { await runView(a, b, c); } finally { if (phase === ph) phase = null; } return ph; };
   let ph = null, offlineErr = null;
   if (swap) app.dataset.swap = '1';   // redraw with fresh data: no fade-in, keep the scroll position
-  try { ph = await paint({ fresh: swap?.fresh ?? null }); }
+  try { ph = await paint(swap?.live ? { closed: true } : { fresh: swap?.fresh ?? null }); }   // live: no saved data at all, every read goes to the network
   catch (e) {
     if (seq !== routeSeq) return;   // the user already moved on: a late failure of the old view must not replace the new one
     // no connection: fall back to whatever this phone saved, even if it predates the last decision (unsent decisions are merged by the views)
@@ -877,11 +888,12 @@ async function viewRoute() {
   }
   if (swap) setTimeout(() => { delete app.dataset.swap; }, 400);
   if (seq !== routeSeq) return;
+  if (!refresher && ph && (a === '' || a === 'archive' || a === 'settings' || a === 'offer')) refresher = liveRefresh;   // all main screens pull to refresh the same way
   perfNote({ k: 'route', path: location.hash.slice(1) || '/', ms: Math.round(performance.now() - tRoute), cached: ph?.used.size || 0 });
   const usedSaved = !!ph && ph.used.size > 0 && !swap;
   if (seq === 1) { if (app.querySelector('.empty-state[data-err]')) rum.mark('error'); if (usedSaved) rum.mark('cached'); rum.content(); }   // first view is on screen (or failed visibly)
   if (swap) window.scrollTo({ top: swap.y }); else window.scrollTo({ top: 0 });
-  if (ph && a !== 'settings') lastUsed = [...ph.used.keys(), ...(swap ? swap.fresh.keys() : [])].slice(0, 8);
+  if (ph && a !== 'settings') lastUsed = [...ph.used.keys(), ...(swap?.fresh ? swap.fresh.keys() : [])].slice(0, 8);
   if (offlineErr) { const since = Math.min(...[...ph.used.values()].map((x) => x.t)); stalePill('failed', since, viewRoute, offlineErr); rum.mark('fresh_failed'); }
   else if (usedSaved) revalidate(ph.used, seq);
   else if (ph && seq === 1) rum.mark('fresh');   // painted straight from the network: content and fresh data are the same moment

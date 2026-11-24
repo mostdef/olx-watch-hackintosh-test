@@ -273,3 +273,5 @@ html, body { overscroll-behavior-y: contain; }
 body.ord-dragging { -webkit-user-select: none; user-select: none; cursor: grabbing; }
 .ord-active .ord-card:not(.ord-lift) { will-change: transform; }
 .btn[hidden] { display: none !important; }
+
+#app[data-swap] .panel, #app[data-swap] .offer, #app[data-swap] .catcard { animation: none !important; }

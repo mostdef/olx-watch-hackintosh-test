@@ -231,7 +231,8 @@ await step('Dashboard order: long-press then drag a card to another place, drop 
   await goto('#/'); await sleep(1200); const ids0 = await dashIds(); if (ids0.length < 3) return 'skip (needs 3 items)';
   const c0 = await centerOf('#cards [data-id] .big', 0); await ev('window.scrollTo(0,0)'); const a = await centerOf('#cards [data-id] .big', 0);
   await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: a.x, y: a.y }] }); await sleep(450);
-  const lifted = await ev(`!!document.querySelector('.ord-lift') && !!document.querySelector('.ord-ph')`);
+  const armed = await ev(`!!document.querySelector('.ord-card.ord-armed')`); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: a.x, y: a.y + 12 }] }); await sleep(120);
+  const lifted = armed && await ev(`!!document.querySelector('.ord-lift') && !!document.querySelector('.ord-ph')`);
   const t = await centerOf('#cards [data-id]', 2); await ev('1'); const a2 = await ev(`(()=>{const e=document.querySelector('.ord-lift').getBoundingClientRect(); return {x:e.left+e.width/2,y:e.top+60}})()`);
   const dy = t.y - a.y; for (let i = 1; i <= 10; i++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: a.x, y: Math.min(800, Math.max(60, a.y + (dy * i) / 10)) }] }); await sleep(30); }
   await sleep(250); const mid = await ev(`document.querySelectorAll('#cards .ord-card').length`);
@@ -282,10 +283,10 @@ await step('Dashboard pull-to-refresh: a pull that starts on a card never lifts 
   for (let i = 1; i <= 8; i++) { await sleep(25); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 200, y: 200 + i * 22 }] }); lifted.push(await ev(`!!document.querySelector('.ord-lift')`)); }
   await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(1500);
   const a = await centerOf('#cards [data-id] .big', 0); await ev('window.scrollTo(0,0)'); const a2 = await centerOf('#cards [data-id] .big', 0); void c; void y0; void a;
-  await ev(`document.getElementById('ptr')?.classList.remove('armed'); 1`); await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: a2.x, y: a2.y }] }); await sleep(450); const lifted2 = await ev(`!!document.querySelector('.ord-lift')`);
+  await ev(`document.getElementById('ptr')?.classList.remove('armed'); 1`); await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: a2.x, y: a2.y }] }); await sleep(450); const lifted2 = await ev(`!!document.querySelector('.ord-card.ord-armed')`);
   const mvPulled = await ev(`document.getElementById('ptr')?.classList.contains('armed') && !document.querySelector('.ord-lift')`); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(900);
   const ov = await ev('window.__ov');
-  return !lifted.some(Boolean) && lifted2 && !mvPulled ? `pulling from a card: never lifted; held 450 ms: lifted (no pull armed); ${ov} overview reads during these` : `FAIL liftedDuringPull=${lifted.some(Boolean)} liftedAfterHold=${lifted2} armed=${mvPulled}`; });
+  return !lifted.some(Boolean) && lifted2 && !mvPulled ? `pulling from a card: never lifted; held 450 ms: armed for drag (no pull armed); ${ov} overview reads during these` : `FAIL liftedDuringPull=${lifted.some(Boolean)} liftedAfterHold=${lifted2} armed=${mvPulled}`; });
 await step('Archive, Settings and the offer page pull to refresh too', async () => {
   const out = [];
   for (const [name, hash, sel] of [['archive', '#/archive', '/api/archive'], ['settings', '#/settings', '/api/status'], ['offer', `#/offer/${(await api('/archive?limit=1'))[0]?.id ?? (await api(`/items/${B.id}/offers?view=approved`))[0]?.id}`, '/api/offers/']]) {
@@ -344,7 +345,7 @@ await step('Wizard: Land Rover item shows OLX models, a model + generation chip 
   await goto(`#/item/${lr.id}/edit`); await sleep(2000);
   const chipsN = await ev(`document.querySelectorAll('#w-attrs [data-attr-pick="model"]').length`), label = await ev(`document.querySelector('#w-attrs [data-attr="model"] b')?.innerText`);
   const noSport = await ev(`[...document.querySelectorAll('#w-attrs [data-attr-pick="model"]')].some(c=>/Discovery Sport/.test(c.innerText))`);
-  await tap('#w-attrs [data-attr-pick="model"][data-v="discovery"]'); await sleep(400);
+  if (!(await ev(`!!document.querySelector('#w-attrs [data-attr-pick="model"][data-v="discovery"].on')`))) { await tap('#w-attrs [data-attr-pick="model"][data-v="discovery"]'); await sleep(400); }   // (the real item may already have the filter)
   const gens = await ev(`document.querySelectorAll('#w-attrs [data-gen]').length`); await tap('#w-attrs [data-gen="3"]'); await sleep(500);
   const yr = await ev(`document.getElementById('w-ymin').value + '-' + document.getElementById('w-ymax').value`), picked = await ev(`document.querySelector('#w-attrs [data-gen].on')?.innerText`);
   await tap('#w-save'); await sleep(2500);
@@ -352,6 +353,26 @@ await step('Wizard: Land Rover item shows OLX models, a model + generation chip 
   const counts = await api('/counts-check');
   return chipsN >= 8 && label === 'Model' && noSport && gens === 5 && yr === '2009-2016' && /LR4/.test(picked) && af?.model?.[0] === 'discovery' && it.generation && it.year_min === 2009 && it.year_max === 2016 && counts.consistent
     ? `${chipsN} OLX model chips, generation preset ${picked.trim()} -> years ${yr}, stored ${it.attr_filters}, counts consistent` : `FAIL chips=${chipsN} label=${label} sport=${noSport} gens=${gens} yr=${yr} picked=${picked} stored=${it.attr_filters} gen=${it.generation} ${it.year_min}-${it.year_max} cc=${counts.consistent}`; });
+
+// ---- regression (owner: "tap to open the item does not work"): a stationary press of ANY duration is a tap, a real drag is not ----
+await step('Dashboard tile: a stationary touch of 0-600 ms always opens the item (click never swallowed); Edit order is not sticky', async () => {
+  const X = (await api('/overview?range=30d')).items[0]; const out = [];
+  for (const hold of [0, 150, 250, 300, 350, 500, 600]) {
+    await goto('#/'); await sleep(1100); const c = await centerOf(`#cards [data-id="${X.id}"] a.t`); const st = await ev('1');
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: c.x, y: c.y }] }); if (hold) await sleep(hold); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(900);
+    const hash = await ev('location.hash'), lifted = await ev(`!!document.querySelector('.ord-lift')`); out.push(`${hold}ms:${/^#\/item\/\d+/.test(hash) && !lifted ? 'opens' : 'FAIL ' + hash}`); void st;
+  }
+  await goto('#/'); await sleep(1100); const editOn = await ev(`document.getElementById('cards').classList.contains('ord-edit')`), done = await ev(`document.getElementById('ord-edit').textContent`);
+  const bad = out.filter((x) => !x.endsWith('opens'));
+  return !bad.length && !editOn && done === 'Edit order' ? out.join(' ') + '; Edit order off after reload' : `FAIL ${out.join(' ')} editOn=${editOn} btn=${done}`; });
+await step('Dashboard tile: a stationary hold in Edit order mode does not open anything or break taps; the handle drags at once; Done leaves the mode', async () => {
+  await goto('#/'); await sleep(1100); await tap('#ord-edit'); await sleep(300); const lab = await ev(`document.getElementById('ord-edit').textContent`);
+  const X = (await api('/overview?range=30d')).items[0]; const c = await centerOf(`#cards [data-id="${X.id}"] .ord-h`);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: c.x, y: c.y }] }); await sleep(120); const liftedNow = await ev(`!!document.querySelector('.ord-lift')`);
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(600); const stuck = await ev(`!!document.querySelector('.ord-lift') || document.body.classList.contains('ord-dragging')`);
+  await tap('#ord-edit'); await sleep(300); const back = await ev(`document.getElementById('ord-edit').textContent`), editOff = await ev(`!document.getElementById('cards').classList.contains('ord-edit')`);
+  await tap(`#cards [data-id="${X.id}"] a.t`); await sleep(900); const hash = await ev('location.hash');
+  return lab === 'Done' && liftedNow && !stuck && back === 'Edit order' && editOff && /^#\/item\//.test(hash) ? 'Done visible, handle lifts at once, release without moving leaves no drag state, Done exits, tile opens again' : `FAIL lab=${lab} liftedNow=${liftedNow} stuck=${stuck} back=${back} editOff=${editOff} hash=${hash}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

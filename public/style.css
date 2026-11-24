@@ -283,3 +283,5 @@ button.tag.moved:active { background: rgba(167,139,250,.25); }
 
 /* wizard: OLX attribute chips (make/model/...) */
 .attr { margin: 8px 0 12px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.02); } .attr .chips { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; } .attr .chip { min-height: 38px; } .attr-q { width: 100%; margin-top: 8px; }
+
+.ord-card.ord-armed { box-shadow: 0 0 0 1px rgba(94,224,255,.45); transform: scale(1.01); transition: transform .12s, box-shadow .12s; }

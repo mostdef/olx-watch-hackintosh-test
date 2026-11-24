@@ -12,7 +12,7 @@ export function makeSortable(container, { itemSel = '[data-id]', handleSel = '.o
     const list = items(), from = list.indexOf(card); if (from < 0) return;
     list.forEach((c) => { c.style.animation = 'none'; });
     const slots = list.map(pageRect), cont = container.getBoundingClientRect();
-    drag = { card, list, from, to: from, slots, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, scroll0: scrollY, id: e.pointerId, cont: { x: cont.left + scrollX, y: cont.top + scrollY } };
+    drag = { card, list, from, to: from, slots, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, travel: 0, scroll0: scrollY, id: e.pointerId, cont: { x: cont.left + scrollX, y: cont.top + scrollY } };
     card.classList.add('ord-lift'); container.classList.add('ord-active'); document.body.classList.add('ord-dragging');
     ph = document.createElement('div'); ph.className = 'ord-ph'; container.append(ph);
     try { card.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -43,11 +43,12 @@ export function makeSortable(container, { itemSel = '[data-id]', handleSel = '.o
       ph?.remove(); ph = null; d.card.classList.remove('ord-lift'); container.classList.remove('ord-active'); document.body.classList.remove('ord-dragging');
       if (toI !== fromI) onReorder?.(ids());
     };
-    swallowUntil = Date.now() + 600;
+    // a drop is never a tap, but a press that never really moved IS a tap: only swallow the click after a real drag (moved to another slot or travelled)
+    if (toI !== fromI || d.travel > 8) swallowUntil = Date.now() + 600;
     setTimeout(done, 190);
   }
 
-  const cancelPress = () => { if (press) { clearTimeout(press.t); press = null; } };
+  const cancelPress = () => { if (press) { clearTimeout(press.t); press.card.classList.remove('ord-armed'); press = null; } };
   const onDown = (e) => {
     if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const card = e.target.closest(itemSel); if (!card || !container.contains(card)) return;
@@ -56,17 +57,19 @@ export function makeSortable(container, { itemSel = '[data-id]', handleSel = '.o
     if (e.target.closest('button, input, select, textarea') && !onHandle) return;
     press = { card, x: e.clientX, y: e.clientY, id: e.pointerId, t: 0, mouse: e.pointerType === 'mouse', handle: onHandle };
     if (onHandle && edit) { lift(card, e); return; }   // visible handle: immediate
-    press.t = setTimeout(() => { if (press) { const p = press; press = null; lift(p.card, { clientX: p.x, clientY: p.y, pointerId: p.id }); } }, longPressMs);
+    // the long-press only ARMS the card (haptic + subtle highlight); it becomes a drag when the finger then actually moves. A hold without movement stays a tap.
+    press.t = setTimeout(() => { if (press) { press.armed = true; press.card.classList.add('ord-armed'); try { navigator.vibrate?.(8); } catch { /* ignore */ } } }, longPressMs);
   };
   const onMove = (e) => {
-    if (drag) { if (e.pointerId !== drag.id) return; drag.x = e.clientX; drag.y = e.clientY; place(); e.preventDefault(); return; }
+    if (drag) { if (e.pointerId !== drag.id) return; drag.x = e.clientX; drag.y = e.clientY; drag.travel = Math.max(drag.travel, Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy)); place(); e.preventDefault(); return; }
+    if (press?.armed && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) { const p = press; cancelPress(); lift(p.card, { clientX: p.x, clientY: p.y, pointerId: p.id }); if (drag) { drag.x = e.clientX; drag.y = e.clientY; drag.travel = Math.hypot(e.clientX - p.x, e.clientY - p.y); place(); } e.preventDefault(); return; }
     if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (press.mouse ? 5 : 8)) {
       if (press.mouse) { const p = press; cancelPress(); lift(p.card, { clientX: p.x, clientY: p.y, pointerId: p.id }); drag && (drag.x = e.clientX, drag.y = e.clientY, place()); } else cancelPress();   // touch: moving = scrolling, never a drag
     }
   };
   const onUp = (e) => { cancelPress(); if (drag && e.pointerId === drag.id) finish(true); };
   const onCancel = (e) => { cancelPress(); if (drag && e.pointerId === drag.id) finish(false); };
-  const onTouchMove = (e) => { if (drag) e.preventDefault(); };                 // once lifted, the finger must not scroll the page (iOS decides at the first move)
+  const onTouchMove = (e) => { if (drag || press?.armed) e.preventDefault(); };   // armed or lifted: the finger must not scroll the page                 // once lifted, the finger must not scroll the page (iOS decides at the first move)
   const onClick = (e) => { if (Date.now() < swallowUntil || drag) { e.preventDefault(); e.stopPropagation(); } };
   const onDragStart = (e) => e.preventDefault();   // links/images must not start the browser's own drag
   const onCtx = (e) => { if (press || drag) e.preventDefault(); };

@@ -396,6 +396,30 @@ await step('Dashboard tile -> item page opens sorted by price high to low (fresh
   await tap('#sort-b'); await sleep(500); await tap('#sheet [data-k=price_desc]'); await sleep(1000); const st4 = await stored(X.id);
   await goto('#/'); await sleep(1200); await tap(`#cards [data-id="${X.id}"] a.t`); await sleep(1800); const l4 = await ev(`document.getElementById('sort-b')?.innerText`);
   return /Price ↓/.test(lb) && desc(pb) && pb.length >= 8 && /Price ↓/.test(l1) && desc(p1) && st1.length === 0 && /Price ↑/.test(l2) && asc(p2) && /Newest/.test(l3) && st4.length === 1 && /Price ↓/.test(l4) ? `tile default "${l1.trim()}" (${p1.length} cards descending, nothing stored); same visit, approved tab: ${pb.length} cards descending; stored sort won: "${l2.trim()}"; other entry: "${l3.trim()}"; explicit pick persisted (${st4}); tile again: "${l4.trim()}"` : `FAIL approved=${lb} ${pb.length} ${desc(pb)} p1=${JSON.stringify(p1.slice(0, 8))} p2=${JSON.stringify(p2.slice(0, 8))} l1=${l1} desc=${desc(p1)} stored1=${st1} l2=${l2} asc=${asc(p2)} l3=${l3} st4=${st4} l4=${l4}`; });
+
+// ---- deck end screen: "Tune this item" -> Edit search on Filters with Exclude focused, suggestions from this session's rejects, back to the deck after saving ----
+await step('Deck end screen: Tune this item opens Filters with Exclude focused and suggests words from the session rejects; saving applies scope-change rules and returns to the deck', async () => {
+  const cands = (await api('/overview?range=30d')).items.filter((i) => i.counts.pending >= 2 && i.counts.pending <= 8).sort((a, b) => a.counts.pending - b.counts.pending); if (!cands.length) return 'skip (no small item with pending offers)';
+  const T = cands[0]; const titles = (await api(`/items/${T.id}/offers?view=pending&limit=50`)).map((o) => o.title);
+  await goto(`#/inbox/deck/${T.id}`); await sleep(1800);
+  for (let i = 0; i < 20 && !(await ev(`!!document.querySelector('.dend')`)); i++) { await tap('[data-act=reject]'); await sleep(450); }
+  const end = await ev(`!!document.querySelector('.dend [data-tune]')`), stats = await ev(`document.querySelector('.dend .muted')?.innerText`);
+  const deckHash = await ev('location.hash'); await tap('.dend [data-tune]'); await sleep(2200);
+  const hash = await ev('location.hash'), activeId = await ev(`document.activeElement?.id`), h2 = await ev(`document.querySelector('.wizbody h2')?.innerText`), stepOn = await ev(`document.querySelector('.steps .on')?.innerText.replace(/\\s+/g,' ')`);
+  const chips = await ev(`[...document.querySelectorAll('#w-sugg [data-sugg]')].map(b=>b.dataset.sugg)`), groups = await ev(`[...document.querySelectorAll('#w-sugg .sg-t')].map(e=>e.innerText)`), hasCat = await ev(`!!document.querySelector('[data-step="2"]')`);
+  const fromSession = groups.length > 0 && groups.every((g) => titles.some((t) => t.startsWith(g.replace(/…$/, ''))));
+  if (!chips.length) return `FAIL no suggestions (end=${end}, groups=${groups.length}, active=${activeId})`;
+  const word = chips[0]; await tap(`#w-sugg [data-sugg="${word}"]`); await sleep(300); const field = await ev(`document.getElementById('w-exc').value`), on = await ev(`!!document.querySelector('#w-sugg [data-sugg="${word}"].on')`);
+  await tap('#w-save'); await sleep(2800); const back = await ev('location.hash'), after = (await api(`/items/${T.id}`)).item, dend = await ev(`!!document.querySelector('.dend')`), kept = await ev(`document.querySelector('.dend .muted')?.innerText`);
+  const cc = await api('/counts-check');
+  return end && /rejected/.test(stats) && hash === `#/item/${T.id}/edit` && activeId === 'w-exc' && /Filters/.test(stepOn) && /Tune/.test(h2) && hasCat && fromSession && field.split(',').includes(word) && on && (after.exclude_terms || '').split(',').includes(word) && back === deckHash && dend && /rejected/.test(kept) && cc.consistent
+    ? `end screen button -> ${hash} on "${stepOn}", Exclude focused, ${chips.length} suggestion chips from ${groups.length} rejected title(s), tapped "${word}" -> stored exclude "${after.exclude_terms}", back on ${back} showing "${kept.replace(/\n/g, ' ')}"` : `FAIL end=${end} hash=${hash} active=${activeId} step=${stepOn} h2=${h2} cat=${hasCat} fromSession=${fromSession} field=${field} on=${on} stored=${after.exclude_terms} back=${back}/${deckHash} dend=${dend} kept=${kept} cc=${cc.consistent}`; });
+await step('Deck tools sheet and the item page both have an Edit search entry; the category step is one tap from Tune', async () => {
+  const T = (await api('/overview?range=30d')).items.find((i) => i.counts.pending > 1); if (!T) return 'skip';
+  await goto(`#/inbox/deck/${T.id}`); await sleep(1800); await ev(`document.querySelector('[data-hint-x]')?.click(); 1`); await sleep(300); await tap('#dtools'); await sleep(600); const sheet = await ev(`!!document.querySelector('#sheet [data-tunego]')`); await tap('#sheet [data-tunego]'); await sleep(2200);
+  const onEdit = await ev('location.hash'), focus = await ev(`document.activeElement?.id`); await tap('[data-step="2"]'); await sleep(700); const cat = await ev(`!!document.getElementById('w-catq')`);
+  await goto(`#/item/${T.id}`); await sleep(1500); const itemEdit = await ev(`!![...document.querySelectorAll('a,button')].some(e=>/Edit search/.test(e.innerText))`);
+  return sheet && onEdit === `#/item/${T.id}/edit` && focus === 'w-exc' && cat && itemEdit ? 'deck tools sheet -> Edit search on Filters (Exclude focused) -> category step in one tap; item page has Edit search' : `FAIL sheet=${sheet} hash=${onEdit} focus=${focus} cat=${cat} itemEdit=${itemEdit}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

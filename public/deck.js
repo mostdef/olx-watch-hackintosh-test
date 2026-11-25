@@ -17,7 +17,8 @@ export async function viewDeck(ctx, which) {
   const cfg = { ...DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('olxw.deckcfg') || '{}'); } catch { return {}; } })() };
   const sortScope = `item.${which}.pending`;   // same scope as the item's Pending tab: one choice, always in sync
   let sort = normalizeSort(sorts.get(sortScope) ?? 'new', { yearCap: true, itemOnly: true });
-  const st = { offers: [], seen: new Set(), idx: 0, total: 0, loading: false, exhausted: false, median: null, name: '', yearCap: false, hist: [], sess: { approved: 0, rejected: 0, moved: 0 } };
+  const st = { offers: [], seen: new Set(), idx: 0, total: 0, loading: false, exhausted: false, median: null, name: '', yearCap: false, hist: [], sess: { approved: 0, rejected: 0, moved: 0 }, rejTitles: [], apprTitles: [] };
+  try { const r = JSON.parse(sessionStorage.getItem('olxw.decksess') || 'null'); if (r && r.itemId === itemId && Date.now() - r.at < 30 * 60e3) { Object.assign(st.sess, r.sess); st.rejTitles = r.rej || []; st.apprTitles = r.appr || []; } sessionStorage.removeItem('olxw.decksess'); } catch { /* optional */ }   // coming back from "Tune this item": the session counters and titles continue
   let top = null, preload = null, alive = true, viewer = null;
   document.body.classList.add('deck-open');
   onLeave(() => { alive = false; document.body.classList.remove('deck-open'); document.removeEventListener('keydown', onKey); preload && (preload.src = ''); viewer?.close(); });
@@ -112,7 +113,7 @@ export async function viewDeck(ctx, which) {
     const s = st.sess; let next = null;
     try { const inbox = await api('/inbox', { fresh: true }); next = inbox.categories.find((c) => c.id !== itemId); } catch { /* offline: no suggestion */ }
     stage.innerHTML = `<div class="dend"><div class="big-emoji">🎯</div><h2>Nothing left in ${esc(st.name || 'this category')}</h2><p class="muted">This session: <b style="color:var(--mint)">${s.approved} approved</b> · <b style="color:var(--red)">${s.rejected} rejected</b>${s.moved ? ` · ${s.moved} moved` : ''}</p>
-      ${next ? `<a class="btn primary" href="#/inbox/deck/${next.id}">Next: ${esc(next.name)} (${next.pending}) →</a>` : ''}<a class="btn" href="#/inbox" style="margin-top:8px">Back to categories</a></div>`;
+      ${next ? `<a class="btn primary" href="#/inbox/deck/${next.id}">Next: ${esc(next.name)} (${next.pending}) →</a>` : ''}<button type="button" class="btn" data-tune style="margin-top:8px">⚙ Tune this item — exclusions &amp; category</button><a class="btn" href="#/inbox" style="margin-top:8px">Back to categories</a></div>`;
   }
 
   /* ---------- decisions ---------- */
@@ -124,14 +125,19 @@ export async function viewDeck(ctx, which) {
   function decide(status) {
     const o = cur(); if (!o) return; const iid = o.item_id ?? itemId;
     queue.enqueue({ itemId: iid, oid: o.id, status }); st.hist.push({ o, iid, status }); if (st.hist.length > 10) st.hist.shift();
-    st.sess[status]++; st.idx++; st.total = Math.max(0, st.total - 1); setPending(Math.max(0, getPending() - 1)); render();
+    st.sess[status]++; (status === 'rejected' ? st.rejTitles : st.apprTitles).push(o.title); if (st.rejTitles.length > 30) st.rejTitles.shift(); if (st.apprTitles.length > 30) st.apprTitles.shift(); st.idx++; st.total = Math.max(0, st.total - 1); setPending(Math.max(0, getPending() - 1)); render();
+  }
+  /** "Tune this item": open the existing Edit-search form on Filters (Exclude focused) with this session's rejects as suggestions; saving returns to this deck. */
+  function tune(focus = 'exclude') {
+    try { sessionStorage.setItem('olxw.tune', JSON.stringify({ itemId, back: location.hash, focus, rejected: st.rejTitles, approved: st.apprTitles, at: Date.now() })); sessionStorage.setItem('olxw.decksess', JSON.stringify({ itemId, sess: st.sess, rej: st.rejTitles, appr: st.apprTitles, at: Date.now() })); } catch { /* optional */ }
+    location.hash = `#/item/${itemId}/edit`;
   }
   const act = (status) => { if (!cur() || top?.busy) return; top.busy = true; fly(status === 'approved' ? 1 : -1, () => decide(status)); };
   function undo() {
     const h = st.hist.pop(); if (!h) return;
     if (h.batch) { queue.enqueue({ kind: 'bulk', itemId: h.iid, ids: h.batch, status: 'pending' }); st.sess.rejected -= h.batch.length; setPending(getPending() + h.batch.length); toast(`Restored ${h.batch.length} offers`); load(true).then(render); return; }
     if (h.moveId) { api(`/moves/${h.moveId}/undo`, { method: 'POST', body: {} }).then(() => { st.sess.moved--; st.idx = Math.max(0, st.idx - 1); st.total++; setPending(getPending() + 1); render(); }).catch((e) => { toast(e.message, true); st.hist.push(h); }); return; }
-    queue.enqueue({ itemId: h.iid, oid: h.o.id, status: 'pending' }); st.sess[h.status]--; st.idx = Math.max(0, st.idx - 1); st.total++; setPending(getPending() + 1); render();
+    queue.enqueue({ itemId: h.iid, oid: h.o.id, status: 'pending' }); { const arr = h.status === 'rejected' ? st.rejTitles : st.apprTitles; const k = arr.lastIndexOf(h.o.title); if (k >= 0) arr.splice(k, 1); } st.sess[h.status]--; st.idx = Math.max(0, st.idx - 1); st.total++; setPending(getPending() + 1); render();
   }
   function startMove(back = false) {
     const o = cur(); if (!o) return; let moved = false;
@@ -215,12 +221,13 @@ export async function viewDeck(ctx, which) {
   /* ---------- bulk shortcuts + sort ---------- */
   function openTools() {
     const sh = openSheet(`${esc(st.name)}<small>Sort and quick filters</small>`, '');
-    sh.querySelector('.sheet-b').innerHTML = `<div class="mh">Order</div><button type="button" class="btn" data-sortsheet>⇅ ${esc(sortShort(sort))} — change…</button>
+    sh.querySelector('.sheet-b').innerHTML = `${itemId ? '<button type="button" class="btn" data-tunego>⚙ Edit search — exclusions &amp; category…</button>' : ''}<div class="mh">Order</div><button type="button" class="btn" data-sortsheet>⇅ ${esc(sortShort(sort))} — change…</button>
       ${itemId ? `<div class="mh">Reject in bulk (undoable)</div><div class="bulk">
         ${st.yearCap ? '<button type="button" class="btn" data-bulk="year_unknown=1">Year unknown</button>' : ''}<button type="button" class="btn" data-bulk="no_price=1">No price</button>
         <div class="bulkrow"><input id="b-lt" type="number" inputmode="numeric" placeholder="below zł"><button type="button" class="btn" data-bulk="lt">Reject cheaper</button></div>
         <div class="bulkrow"><input id="b-gt" type="number" inputmode="numeric" placeholder="above zł"><button type="button" class="btn" data-bulk="gt">Reject pricier</button></div></div><div id="bconfirm"></div>` : ''}`;
     sh.querySelector('.sheet-b').onclick = async (e) => {
+      if (e.target.closest('[data-tunego]')) { closeSheet(); tune('exclude'); return; }
       if (e.target.closest('[data-sortsheet]')) { closeSheet(); openSortSheet({ current: sort, ctx: { yearCap: st.yearCap, itemOnly: true }, onPick: async (k) => { sort = k; sorts.set(sortScope, k); await load(true); render(); }, onReset: async () => { sort = DEFAULT_SORT; sorts.reset(sortScope); await load(true); render(); } }); return; }
       const b = e.target.closest('[data-bulk]'); if (b) {
         let q = b.dataset.bulk; if (q === 'lt' || q === 'gt') { const v = +sh.querySelector(q === 'lt' ? '#b-lt' : '#b-gt').value; if (!v) return toast('Enter an amount first', true); q = `price_${q}=${v}`; }
@@ -245,6 +252,7 @@ export async function viewDeck(ctx, which) {
     const a = e.target.closest('[data-act]')?.dataset.act; if (a === 'approve') act('approved'); else if (a === 'reject') act('rejected'); else if (a === 'undo') undo(); else if (a === 'move') startMove();
     if (e.target.closest('[data-unmove]')) { e.stopPropagation(); startMove(true); }
     if (e.target.closest('[data-hint-x]')) { store.set('deckhint', 'x'); app.querySelector('.dhint').hidden = true; }
+    if (e.target.closest('[data-tune]')) tune('exclude');
     if (e.target.closest('#dtools')) openTools();
   });
   app.querySelector('#ctx-b').onclick = () => ctx.openJump({ currentId: itemId, onItem: (i) => { location.hash = `#/inbox/deck/${i}`; } });

@@ -407,7 +407,8 @@ await step('Deck end screen: Tune this item opens Filters with Exclude focused a
   const deckHash = await ev('location.hash'); await tap('.dend [data-tune]'); await sleep(2200);
   const hash = await ev('location.hash'), activeId = await ev(`document.activeElement?.id`), h2 = await ev(`document.querySelector('.wizbody h2')?.innerText`), stepOn = await ev(`document.querySelector('.steps .on')?.innerText.replace(/\\s+/g,' ')`);
   const chips = await ev(`[...document.querySelectorAll('#w-sugg [data-sugg]')].map(b=>b.dataset.sugg)`), groups = await ev(`[...document.querySelectorAll('#w-sugg .sg-t')].map(e=>e.innerText)`), hasCat = await ev(`!!document.querySelector('[data-step="2"]')`);
-  const fromSession = groups.length > 0 && groups.every((g) => titles.some((t) => t.startsWith(g.replace(/…$/, ''))));
+  const squeeze = (x) => x.replace(/\s+/g, ' ').trim();   // the screen collapses repeated spaces
+  const fromSession = groups.length > 0 && groups.every((g) => titles.some((t) => squeeze(t).startsWith(squeeze(g.replace(/…$/, '')))));
   if (!chips.length) return `FAIL no suggestions (end=${end}, groups=${groups.length}, active=${activeId})`;
   const word = chips[0]; await tap(`#w-sugg [data-sugg="${word}"]`); await sleep(300); const field = await ev(`document.getElementById('w-exc').value`), on = await ev(`!!document.querySelector('#w-sugg [data-sugg="${word}"].on')`);
   await tap('#w-save'); await sleep(2800); const back = await ev('location.hash'), after = (await api(`/items/${T.id}`)).item, dend = await ev(`!!document.querySelector('.dend')`), kept = await ev(`document.querySelector('.dend .muted')?.innerText`);

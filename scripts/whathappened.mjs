@@ -24,12 +24,14 @@ const stampOf = (line) => { const m = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.
 export const inWindow = (lines, from, to) => lines.filter((l) => { const t = stampOf(l); return t >= from && t <= to; });
 
 /** Plain-language reading of the window. `mon` = monitor lines, `reqs` = requests from the phone that reached the app. */
-export function verdict(mon, reqs, sleepLines, { from, to, now = Date.now() } = {}) {
+export function verdict(mon, reqs, sleepLines, { from = 0 } = {}) {
   const out = [], count = (flag) => mon.filter((l) => new RegExp(`FLAGS=[^ ]*${flag}`).test(l)).length;
-  const expected = Math.max(1, Math.floor((Math.min(to, now) - from) / 10e3));
+  // a hole = two consecutive samples far apart (or the monitor's own GAP flag); a window that merely starts before the first sample is not a hole
+  const times = mon.map(stampOf), holes = times.filter((t, i) => i > 0 && t - times[i - 1] > 25e3).length;
   if (!mon.length) out.push('No monitor samples in this window: the monitor was not installed/running then, or the log was already rotated (3 days are kept).');
   else {
-    if (mon.length < expected * 0.8 || count('GAP')) out.push(`The monitor has holes here (${mon.length} samples, about ${expected} expected${count('GAP') ? ', GAP flagged' : ''}): the Mac was asleep or badly stalled.`);
+    if (holes || count('GAP')) out.push(`The monitor has holes here (${Math.max(holes, count('GAP'))} gap(s) between samples): the Mac was asleep or badly stalled.`);
+    if (times[0] - from > 25e3) out.push(`Samples start only at ${localStamp(new Date(times[0])).slice(11, 19)}: nothing from the monitor before that (not running yet, or the Mac was asleep).`);
     if (count('LOCAL_FAIL')) out.push(`THE APP did not answer on the Mac itself in ${count('LOCAL_FAIL')} sample(s).`);
     if (count('WOKE_FROM_SLEEP')) out.push('THE MAC WAS ASLEEP and woke up during this window.');
     const dark = mon.filter((l) => / power=dark /.test(l)).length; if (dark) out.push(`The Mac's display was off / it was in DarkWake in ${dark} of ${mon.length} sample(s) (normal when unused, but this MacBook is set to sleep after idle).`);

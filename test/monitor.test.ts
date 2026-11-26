@@ -71,5 +71,8 @@ test('"what happened at HH:MM": window, filtering across sources, plain verdict'
   const v = verdict(c.mon, [], [], { from: w.from, to: w.to }).join('\n');
   assert.match(v, /TAILSCALE LAYER/); assert.match(v, /PHONE as offline/); assert.match(v, /MAC WAS ASLEEP/); assert.match(v, /NO request from the phone/); assert.match(v, /holes/);
   assert.match(verdict([], [{ status: 200, ms: 3, sent_ms: 4 }], [], { from: 0, to: 1 }).join('\n'), /No monitor samples/);
+  // a window that starts before the monitor did is reported as such, not as a hole
+  const steady = [0, 10, 20].map((sec) => `   ${localStamp(new Date(2026, 10, 26, 12, 0, sec))} local=ok/9ms power=full`);
+  const early = verdict(steady, [], [], { from: new Date(2026, 10, 26, 11, 58).getTime() }).join('\n'); assert.ok(!/holes/.test(early)); assert.match(early, /Samples start only at 12:00:00/);
   assert.equal(inWindow(['no stamp here'], 0, 9e15).length, 0);
 });

@@ -589,7 +589,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   app.get('/api/scan/status', (c) => { const s = scanSession(); return c.json({ active: scanActive(), session: s?.id ?? null, startedAt: s?.startedAt ?? null, events: s?.events.length ?? 0, running: runningItems() }, 200, { 'cache-control': 'no-store' }); });
   app.get('/api/scan/stream', (c) => {
     const [sid, seq] = String(c.req.header('last-event-id') ?? c.req.query('last') ?? '').split(':');
-    return new Response(scanStream({ session: sid || null, after: Number(seq) || 0, signal: c.req.raw.signal }), { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no' } });
+    return new Response(scanStream({ session: sid || null, after: Number(seq) || 0, signal: c.req.raw.signal, wait: c.req.query('wait') === '1' }), { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no' } });
   });
 
   // local photos

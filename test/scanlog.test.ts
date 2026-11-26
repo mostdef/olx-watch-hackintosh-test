@@ -93,3 +93,19 @@ test('http: SSE headers, Last-Event-ID resume, 409 while a scan is running, hear
   assert.deepEqual(resumed.map((e) => e.data.seq), all.slice(2).map((e) => e.data.seq));
   resetScanLog(); const r2 = holdScan(); const beats = await read(scanStream({ heartbeatMs: 15 }), (e) => e.event === 'ping'); assert.equal(beats.at(-1)!.event, 'ping'); r2();
 });
+
+test('wait mode (the embedded Dashboard log): holds quietly until a scan starts, ignores finished runs, but still delivers lines missed by a drop', async () => {
+  const alive = setInterval(() => {}, 1000);   // (the stream's heartbeat is deliberately unref'd; the server process is kept alive by its listener)
+  resetScanLog(); const old = holdScan(); emit('item', 'yesterday'); old();   // a finished run must not pop up on the Dashboard
+  const events: string[] = [];
+  setTimeout(() => events.push('(still waiting)'), 60);
+  setTimeout(() => { const r = holdScan(); emit('item', 'fresh scan'); setTimeout(() => r(), 20); }, 90);
+  const got = await read(scanStream({ wait: true, heartbeatMs: 25 }), (e) => e.event === 'end');
+  assert.equal(got[0].event, 'idle'); assert.ok(got.some((e) => e.event === 'ping'), 'heartbeats while waiting');
+  assert.deepEqual(got.filter((e) => e.event === 'line').map((e) => e.data.text.replace(/^Done.*/, 'Done')), ['fresh scan', 'Done']); assert.ok(!JSON.stringify(got).includes('yesterday'));
+  const sid = got.find((e) => e.event === 'session')!.data.id;
+  const after = await read(scanStream({ wait: true, session: sid, after: 1 }), (e) => e.event === 'end');
+  assert.deepEqual(after.filter((e) => e.event === 'line').map((e) => e.data.type), ['summary'], 'the summary missed during a drop is delivered');
+  const quiet = await read(scanStream({ wait: true, session: sid, after: 2, heartbeatMs: 15 }), (e) => e.event === 'ping'); assert.deepEqual(quiet.map((e) => e.event), ['idle', 'ping']);
+  clearInterval(alive);
+});

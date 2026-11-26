@@ -3,7 +3,7 @@ import { createQueue } from './queue.js';
 import { suggestListName, categoryOf } from './suggest.js';
 import { makeSortable } from './drag.js';
 import { attachSheetDrag } from './sheetdrag.js';
-import { openScanPanel, closeScanPanel } from './scanlog.js';
+import { openScanPanel, closeScanPanel, inlineScanLog } from './scanlog.js';
 import { entrySort, sortsFor, sortShort, sortStore, normalizeSort, DEFAULT_SORT } from './sorts.js';
 import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
 const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
@@ -301,7 +301,7 @@ function setupPull() {
   const pull = createPull(cfg); const el = document.createElement('div'); el.id = 'ptr'; el.innerHTML = '<div class="pill-ptr"><span class="arr">↓</span><span class="txt">Pull to refresh</span></div>'; document.body.append(el);
   const pill = el.querySelector('.pill-ptr'), txt = el.querySelector('.txt'), arr = el.querySelector('.arr');
   const hscroll = (t) => { for (let n = t; n && n !== document.body; n = n.parentElement) { if (n.scrollWidth > n.clientWidth + 2 && /(auto|scroll)/.test(getComputedStyle(n).overflowX)) return true; } return false; };
-  const blocked = (t) => !refresher || refreshing || !!document.getElementById('sheet') || !!document.getElementById('scanpanel') || !!document.getElementById('viewer') || document.body.classList.contains('deck-open') || document.body.classList.contains('ord-dragging') || !!document.querySelector('.sortable.ord-edit') || !!t.closest?.('input,textarea,select,.chart,.seg,.tabs,.thumbs,.chips,.catlist');
+  const blocked = (t) => !refresher || refreshing || !!document.getElementById('sheet') || !!document.getElementById('scanpanel') || !!document.getElementById('viewer') || document.body.classList.contains('deck-open') || document.body.classList.contains('ord-dragging') || !!document.querySelector('.sortable.ord-edit') || !!t.closest?.('input,textarea,select,.sc-inline,.chart,.seg,.tabs,.thumbs,.chips,.catlist');
   let onMove = null, onEnd = null;
   const draw = (off, armed) => { pill.style.transition = 'none'; pill.style.transform = `translate3d(0,${off - 56}px,0)`; pill.style.opacity = String(Math.min(1, off / 36)); el.classList.toggle('armed', armed); arr.textContent = '↓'; txt.textContent = armed ? 'Release to refresh' : 'Pull to refresh'; };
   const settle = (to, op) => { pill.style.transition = 'transform .25s cubic-bezier(.2,.8,.2,1), opacity .2s'; pill.style.transform = `translate3d(0,${to}px,0)`; pill.style.opacity = op; };
@@ -342,6 +342,9 @@ function setPending(n) {
 async function refreshBadge() { try { setPending((await api('/badge', { bg: true })).count); } catch { /* offline: keep last value */ } }
 
 /* ---------- scans: start one (or join the one already running) and watch it live ---------- */
+/* the Dashboard's embedded log: one instance for as long as the Dashboard is the route (survives its own re-renders and pull-to-refresh) */
+let dashScan = null, dashScanEnd = () => {};
+const dropDashScan = () => { dashScan?.destroy(); dashScan = null; };
 async function startScan(button, path, title, onEnd) {
   button.disabled = true;
   try { await api(path, { method: 'POST', body: {} }); }
@@ -375,6 +378,7 @@ async function viewDashboard() {
       <div class="row between"><div><h1>Price radar</h1><div class="muted">Approved offers only · median price per tracked item</div></div>
         <div class="row"><div class="seg" id="range">${RANGES.map(([k, l]) => `<button data-r="${k}" class="${k === range ? 'on' : ''}">${l}</button>`).join('')}</div>
         <button class="btn primary" id="runall">⟳ Scan all now</button><button class="btn" id="add">＋ Track item</button></div></div>
+      <div id="scanslot"></div>
       <div class="kpis">
         <div class="panel kpi"><div class="l">Tracked items</div><div class="v">${o.stats.items}</div><div class="s">${o.stats.active_approved} approved live offers</div></div>
         <a class="panel kpi accent hover" href="#/inbox" style="color:inherit;text-decoration:none"><div class="l">Pending review</div><div class="v">${o.stats.pending}</div><div class="s" title="Pending = waiting for your decision and inside the search scope. Out-of-scope offers are not counted.">${o.stats.pending_breakdown?.out_of_scope ? `${o.stats.pending_breakdown.out_of_scope} out of scope not counted →` : 'awaiting your decision →'}${queue.state().pending ? ` · ${queue.state().pending} syncing` : ''}</div></a>
@@ -407,7 +411,16 @@ async function viewDashboard() {
     $('#ord-edit').onclick = () => { ordEdit = !ordEdit; sortable.setEdit(ordEdit); $('#ord-edit').textContent = ordEdit ? 'Done' : 'Edit order'; $('#ord-edit').setAttribute('aria-pressed', String(ordEdit)); };
     $('#ord-reset').onclick = async () => { try { await queue.drained(8000).catch(() => {}); await api('/items/order/reset', { method: 'POST', body: {} }); toast('Order reset to the standard order'); load(); } catch (er) { toast(er.message, true); } };
     $('#range').onclick = (e) => { const r = e.target.dataset.r; if (!r) return; range = r; store.set('range', r); load(); };
-    $('#runall').onclick = (e) => startScan(e.currentTarget, '/scrape', 'Scan all', () => { if (/^#?\/?$/.test(location.hash)) load().catch(() => {}); });
+    // inline scan log right under the button: appears by itself whenever a scan runs (started here, on a schedule, or from an item page)
+    dashScanEnd = () => { if (/^#?\/?$/.test(location.hash)) load().catch(() => {}); };
+    dashScan ??= inlineScanLog({ onEnd: () => dashScanEnd() });
+    dashScan.mount($('#scanslot'));
+    $('#runall').onclick = async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      try { await api('/scrape', { method: 'POST', body: {} }); }
+      catch (er) { if (er.status !== 409) { b.disabled = false; return toast(er.message, true); } }   // already running: just show it
+      b.disabled = false; dashScan?.reveal();
+    };
     $('#add').onclick = () => { location.hash = '#/new'; };
   };
   await load();
@@ -933,6 +946,7 @@ async function viewRoute() {
   cleanup(); const tRoute = performance.now(); const seq = ++routeSeq; const swap = swapWith; swapWith = null; if (!swap) { stalePill(null); delete app.dataset.reval; }
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b, c] = h.split('/');
+  if (a !== '' && a !== undefined) dropDashScan();   // left the Dashboard: the embedded log (and its connection) goes
   if (!(a === 'item' && b === dashVisit.get())) dashVisit.clear();   // the Dashboard default only lives while this item's pages are open
   document.querySelectorAll('[data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (a === 'inbox' ? 'inbox' : a === 'settings' ? 'settings' : a === 'archive' ? 'archive' : a === '' || a === 'item' ? 'dash' : '')));
   const paint = async (opts) => { const ph = (phase = { used: new Map(), fresh: null, ...opts }); try { await runView(a, b, c); } finally { if (phase === ph) phase = null; } return ph; };

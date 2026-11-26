@@ -43,7 +43,7 @@ export function holdScan(): () => void {
 export function resetScanLog(): void { session = null; holds = 0; seq = 0; listeners.clear(); }   // tests
 
 /** Server-Sent Events for the current (or the last finished) session. `after` = last seq the client already has (same session only). */
-export function scanStream(opts: { session?: string | null; after?: number; heartbeatMs?: number; signal?: AbortSignal } = {}): ReadableStream<Uint8Array> {
+export function scanStream(opts: { session?: string | null; after?: number; heartbeatMs?: number; signal?: AbortSignal; wait?: boolean } = {}): ReadableStream<Uint8Array> {
   const enc = new TextEncoder(); let stop = () => {};
   return new ReadableStream<Uint8Array>({
     start(ctl) {
@@ -51,9 +51,21 @@ export function scanStream(opts: { session?: string | null; after?: number; hear
       const send = (chunk: string) => { if (!closed) { try { ctl.enqueue(enc.encode(chunk)); } catch { stop(); } } };
       const close = () => { if (closed) return; closed = true; stop(); try { ctl.close(); } catch { /* already closed */ } };
       const line = (e: ScanEvent, s: Session) => send(`id: ${s.id}:${e.seq}\nevent: line\ndata: ${JSON.stringify(e)}\n\n`);
-      const s = session;
       send(`retry: 3000\n\n`);
-      if (!s) { send(`event: idle\ndata: {}\n\n`); return close(); }
+      // wait mode (the Dashboard watching): with nothing running, hold this one request until a scan starts instead of replaying the last run
+      // (a viewer that dropped mid-run and comes back after it ended still gets the lines it missed, including the summary)
+      const missed = !!session && opts.session === session.id && (opts.after ?? 0) < (session.events.at(-1)?.seq ?? 0);
+      if (opts.wait && !scanActive() && !missed) {
+        send(`event: idle\ndata: {}\n\n`);
+        const beat = setInterval(() => send(`event: ping\ndata: {}\n\n`), opts.heartbeatMs ?? 8000); beat.unref?.();
+        const off = onScanEvent((_e, s) => { off(); clearInterval(beat); queueMicrotask(() => follow(s)); });   // (not inside the emit loop: a listener added there would get this same event again)
+        stop = () => { off(); clearInterval(beat); };
+        opts.signal?.addEventListener('abort', close, { once: true });
+        return;
+      }
+      if (!session) { send(`event: idle\ndata: {}\n\n`); return close(); }
+      follow(session);
+      function follow(s: Session) {
       const after = opts.session === s.id ? opts.after ?? 0 : 0;
       send(`event: session\ndata: ${JSON.stringify({ id: s.id, startedAt: s.startedAt, active: !s.endedAt, dropped: s.dropped, replaying: s.events.filter((e) => e.seq > after).length })}\n\n`);
       for (const e of s.events) if (e.seq > after) line(e, s);
@@ -63,6 +75,7 @@ export function scanStream(opts: { session?: string | null; after?: number; hear
       const beat = setInterval(() => send(`event: ping\ndata: {}\n\n`), opts.heartbeatMs ?? 8000); beat.unref?.();
       stop = () => { off(); clearInterval(beat); };
       opts.signal?.addEventListener('abort', close, { once: true });
+      }
     },
     cancel() { stop(); },
   });

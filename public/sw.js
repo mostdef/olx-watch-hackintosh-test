@@ -5,7 +5,7 @@ const VERSION = '__VERSION__';
 const SHELL = `olxw-shell-${VERSION}`, IMG = 'olxw-img-v1';
 // CORE must be complete or the new version is not installed at all (the old worker and its complete snapshot stay in charge and the install is
 // retried later). A half-filled snapshot would make every open fetch the missing files over the network: slow or endless on a bad mobile link.
-const CORE = ['/', '/app.js', '/queue.js', '/gesture.js', '/suggest.js', '/sorts.js', '/scanlog.js', '/reorder.js', '/drag.js', '/wizard.js', '/chart.js', '/deck.js', '/style.css'];
+const CORE = ['/', '/app.js', '/queue.js', '/gesture.js', '/suggest.js', '/sorts.js', '/scanlog.js', '/sheetdrag.js', '/reorder.js', '/drag.js', '/wizard.js', '/chart.js', '/deck.js', '/style.css'];
 const EXTRA = ['/manifest.webmanifest', '/offline.html', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];   // nice to have: best effort
 const IMG_MAX = 600;
 // load telemetry: what this worker did for each request (source + time), read by the page for its timing beacon. BOOT tells whether the worker itself was cold-started.

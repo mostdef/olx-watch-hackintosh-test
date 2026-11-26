@@ -2,6 +2,7 @@ import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
 import { suggestListName, categoryOf } from './suggest.js';
 import { makeSortable } from './drag.js';
+import { attachSheetDrag } from './sheetdrag.js';
 import { openScanPanel, closeScanPanel } from './scanlog.js';
 import { entrySort, sortsFor, sortShort, sortStore, normalizeSort, DEFAULT_SORT } from './sorts.js';
 import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
@@ -173,8 +174,9 @@ const sortBtn = (key, id = 'sort-b') => `<button type="button" class="btn sm sor
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 function openSheet(title, bodyHtml) {
   closeSheet(); const s = document.createElement('div'); s.id = 'sheet';
-  s.innerHTML = `<div class="sheet-bg" data-close></div><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-h"><div class="sheet-t">${title}</div><button type="button" class="btn sm" data-close aria-label="Close">✕</button></div><div class="sheet-b">${bodyHtml}</div></div>`;
+  s.innerHTML = `<div class="sheet-bg" data-close></div><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-grab" aria-hidden="true"><i></i></div><div class="sheet-h"><div class="sheet-t">${title}</div><button type="button" class="btn sm" data-close aria-label="Close">✕</button></div><div class="sheet-b">${bodyHtml}</div></div>`;
   document.body.append(s); requestAnimationFrame(() => s.classList.add('open'));
+  attachSheetDrag(s, () => { if (document.getElementById('sheet') === s) closeSheet(); });
   s.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeSheet(); });
   return s;
 }

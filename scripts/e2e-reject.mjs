@@ -444,6 +444,40 @@ await step('Autopilot: off by default; turning it on changes nothing; backlog ac
 await step('Autopilot: the edit form has the same toggle, off by default for a new item', async () => {
   await goto('#/new'); await sleep(1500); await ev(`(()=>{const n=document.getElementById('w-name'); n.value='zzz auto test'; n.dispatchEvent(new Event('input',{bubbles:true})); return 1})()`); await tap('[data-step="3"]'); await sleep(900);
   const has = await ev(`!!document.getElementById('w-auto')`), on = await ev(`document.getElementById('w-auto')?.checked`); return has && on === false ? 'present and unchecked' : `FAIL has=${has} checked=${on}`; });
+
+// ---- bottom sheet: grab handle, drag to dismiss, list scrolling wins, taps intact, keyboard, reduced motion ----
+const box = (sel) => ev(`(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return null; const r=e.getBoundingClientRect(); return {x:r.left+r.width/2, y:r.top+r.height/2, top:r.top, h:r.height}})()`);
+const drag = async (x, y, dist, { ms = 450, steps = 10, release = true } = {}) => { await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); for (let i = 1; i <= steps; i++) { await sleep(ms / steps); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + (dist * i) / steps }] }); } if (release) { await sleep(160); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); } };
+const open = () => ev(`!!document.getElementById('sheet')`);
+const openMove = async () => { await goto(`#/item/${B.id}/approved`); await sleep(1500); await tap('.offer [data-move]'); await sleep(1100); };
+await step('Sheet: grab handle; a short drag springs back, a long drag dismisses; X and backdrop still close', async () => {
+  await openMove(); const grab = await box('#sheet .sheet-grab i'), sh = await box('#sheet .sheet'); const vh = await ev('innerHeight');
+  const h = await box('#sheet .sheet-h .sheet-t'); await drag(h.x, h.y, 60); await sleep(500); const kept = await open(), back = await ev(`getComputedStyle(document.querySelector('#sheet .sheet')).transform`);
+  await drag(h.x, h.y, 150, { release: false }); const mid = await box('#sheet .sheet'); const shot = await send('Page.captureScreenshot', { format: 'jpeg', quality: 86 }); (await import('node:fs')).writeFileSync('docs/screenshots/sheet-2-mid-drag.jpg', Buffer.from(shot.result.data, 'base64'));
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(600); const gone = !(await open());
+  await openMove(); const s0 = await send('Page.captureScreenshot', { format: 'jpeg', quality: 86 }); (await import('node:fs')).writeFileSync('docs/screenshots/sheet-1-handle.jpg', Buffer.from(s0.result.data, 'base64'));
+  await tap('#sheet .sheet-h [data-close]'); await sleep(300); const xClosed = !(await open()); await openMove(); await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 25 }] }); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(400); const bgClosed = !(await open());
+  const ok = grab && sh.h <= vh * 0.89 && kept && /none|matrix\(1, 0, 0, 1, 0, 0\)/.test(back) && mid.top - sh.top > 100 && gone && xClosed && bgClosed;
+  return ok ? `handle shown, sheet ${Math.round(sh.h)}px of ${vh}; 60px springs back, drag follows the finger (+${Math.round(mid.top - sh.top)}px) and dismisses; X and backdrop close` : `FAIL grab=${!!grab} h=${sh.h}/${vh} kept=${kept} back=${back} mid=${mid.top - sh.top} gone=${gone} x=${xClosed} bg=${bgClosed}`; });
+await step('Sheet: a drag inside the list scrolls it first; only a list already at its top drags the sheet; taps still work', async () => {
+  await openMove(); const scroller = `document.querySelector('#sheet .sheet-b')`; const can = await ev(`${scroller}.scrollHeight - ${scroller}.clientHeight`); if (can < 80) return `FAIL list not scrollable (${can})`;
+  await ev(`${scroller}.scrollTop = 200; 1`); await sleep(200); const b = await box('#sheet .sheet-b'); await drag(b.x, b.y - 40, 130); await sleep(600);
+  const stillOpen = await open(), after = await ev(`${scroller}?.scrollTop`);
+  await ev(`${scroller}.scrollTop = 0; 1`); await sleep(200); await drag(b.x, b.y - 60, 260); await sleep(700); const dismissed = !(await open());
+  await openMove(); await tap('#sheet [data-newlist]'); await sleep(900); const step2 = await ev(`!!document.getElementById('nl-name')`);
+  return stillOpen && after < 200 && dismissed && step2 ? `scrolled list: stays open and scrolls (200 -> ${Math.round(after)}); at the top: dismisses; "+ New list" tap still opens the inline step` : `FAIL open=${stillOpen} after=${after} dismissed=${dismissed} newlist=${step2}`; });
+await step('Sheet with a focused text field: content drags are ignored, the handle still drags (and puts the keyboard away)', async () => {
+  await openMove(); await tap('#sheet [data-newlist]'); await sleep(900); await tap('#nl-name'); await sleep(400); const focused = await ev(`document.activeElement?.id`);
+  const b = await box('#sheet .sheet-b'); await ev(`document.querySelector('#sheet .sheet-b').scrollTop = 0; 1`); await drag(b.x, b.y + 120, 220); await sleep(600); const stays = await open(), still = await ev(`document.activeElement?.id`);
+  const g = await box('#sheet .sheet-grab'); await drag(g.x, g.y, 280); await sleep(700); const gone = !(await open());
+  return focused === 'nl-name' && stays && still === 'nl-name' && gone ? 'content drag ignored with the field focused; handle drag dismisses' : `FAIL focused=${focused} stays=${stays} still=${still} gone=${gone}`; });
+await step('Sheet: reduced motion closes at once without animation; sort sheet and jump menu have the same handle', async () => {
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await openMove(); const h = await box('#sheet .sheet-grab'); await drag(h.x, h.y, 300, { release: false }); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(40); const instant = !(await open());
+  await send('Emulation.setEmulatedMedia', { features: [] });
+  await goto(`#/item/${B.id}/approved`); await sleep(1500); await tap('#sort-b'); await sleep(600); const sortGrab = await ev(`!!document.querySelector('#sheet .sheet-grab')`); const g2 = await box('#sheet .sheet-grab'); await drag(g2.x, g2.y, 300); await sleep(600); const sortGone = !(await open());
+  await goto(`#/item/${B.id}/approved`); await sleep(1500); await ev('window.scrollTo(0, 700); 1'); await sleep(900); await tap('#ctx-b'); await sleep(900); const jumpGrab = await ev(`!!document.querySelector('#sheet .sheet-grab')`); await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`);
+  return instant && sortGrab && sortGone && jumpGrab ? 'reduced motion: gone within 40 ms; sort sheet drags away; jump menu has the handle' : `FAIL instant=${instant} sortGrab=${sortGrab} sortGone=${sortGone} jumpGrab=${jumpGrab}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

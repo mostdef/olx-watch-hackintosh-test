@@ -152,6 +152,10 @@ Limits: the tailnet probe runs on the Mac, so it tests MagicDNS + `tailscale ser
 
 "Scan all now" (Dashboard) and an item's "Scan now" open a terminal-style panel that follows the scan: item, page N of M with running counts ("found / not seen before", i.e. before the item's filters), the result of each item (ok / partial with the page-cap sentence / failed with the OLX error), and a summary. Closing it does not stop anything; tapping the button again (or opening it during a scheduled scan) re-attaches to the same run. `GET /api/scan/stream` is Server-Sent Events: it replays the current (or last) run and resumes after `Last-Event-ID`; `GET /api/scan/status` says whether a scan is running. The log is in memory only (lost on restart). `scripts/e2e-scan.mjs` tests it against a scripted fake OLX (`OLX_WATCH_FAKE_OLX=1`, test servers only).
 
+## Bottom sheets
+
+Every sheet (Move, New list, sort, jump menu, bulk preview, logs) is the one `openSheet` component with a grab handle (`public/sheetdrag.js`): drag the handle or header down, or drag inside the content when it is already scrolled to its top, and release past about 110 px or with a flick to dismiss; otherwise it springs back. A list that is not at its top just scrolls. While a text field is focused only the handle/header drag (the keyboard is put away). X, the dimmed backdrop and Esc still close; reduced motion skips the animation.
+
 ## Photos & phone performance
 Lists never load full-size photos: every stored photo gets a ~480 px JPEG thumbnail (`data/thumbs/`, created when the photo is stored, backfilled at startup, or on first request via `/thumbs/<offer>/<n>.jpg`);
 cards use lazy-loaded, explicitly sized `<img>` tags; only the offer page gallery loads originals (current photo + the next one). Photos and thumbnails are served `immutable`.

@@ -116,6 +116,19 @@ Inbox = grid of categories (pending count + stack preview, sorted by count, plus
 
 Verified on live OLX: for cars the **make is a sub-category** (Land Rover = `motoryzacja/samochody/landrover`, picked in step 2); the **model** and other enum attributes (brand for motorcycles = `mark`, body type, fuel, gearbox, drive) are server-side filters `search[filter_enum_<key>][n]=<value>`, with values that exist **per category** (read from that category's own page, cached 14 days in `data/attrs/`). OLX has **no generation attribute**: generations are local presets that set the year range (`src/olx/generations.ts`; Discovery I–5, Defender). Items store `attr_filters` (JSON), `attr_unknown_ok` and `generation`. Default = OLX filters on its side (fast, exact; offers without the value are not returned); the checkbox "Also include offers where OLX has no value" scans without the filter and filters locally (OLX's own value from the ad first, then the title, longest model name wins, "Pozostałe" buckets and bare numbers never match). Changing these is a scope change: stored offers that no longer match go to Out of scope (never deleted) and the item re-scans. Preview, the item's filter summary and the exact OLX URL all include the attributes.
 
+## Autopilot (per item, off by default)
+
+Turn it on in the item's edit form or with the switch on the item page. New offers from later scans that **clearly** match are approved automatically (`src/core/autopilot.ts`, `clearlyQualifies`); everything else waits in Pending.
+
+- Search words all in the title (whole words, or the phrase run together), every "must contain" group in the title, no excluded word.
+- Price known, in PLN, inside your range, between half and twice the median of offers **you** approved (needs 5). An item with neither a minimum price nor 5 own approvals approves nothing.
+- Year filter: a known year from OLX (a title-read year only with "include unknown year"). Attribute filters: OLX's own value (title-read only with "include unknown"). Condition filter: stated.
+- Held: wanted/swap/damaged/box-only wording, parts/accessory/game words (unless the item is about them), "X/S" combos, and the exact title of a listing you already rejected.
+- Never: the opening snapshot, the first scan after a search edit, the existing backlog (there is an explicit "Also auto-approve N pending…" action with a list and Undo), moved or out-of-scope offers.
+- Flood rail: more than 10 qualifying offers in one scan (`OLX_WATCH_AUTOPILOT_MAX`) pauses autopilot for the item until you resume it; the rest stays pending.
+- Auto-approved offers are marked, listed in the item's "Auto-approved" tab and under the Inbox categories (never counted as pending), still reported in push/email alerts and the digest, and every decision is in the item's Decision log (CSV export).
+- The rule reads titles and structured fields only: it cannot see problems written only in the description or visible only in photos. `scripts/autopilot-audit.mjs` (run on a copy of the data) shows how many of your past rejects it would have approved.
+
 ## Photos & phone performance
 Lists never load full-size photos: every stored photo gets a ~480 px JPEG thumbnail (`data/thumbs/`, created when the photo is stored, backfilled at startup, or on first request via `/thumbs/<offer>/<n>.jpg`);
 cards use lazy-loaded, explicitly sized `<img>` tags; only the offer page gallery loads originals (current photo + the next one). Photos and thumbnails are served `immutable`.

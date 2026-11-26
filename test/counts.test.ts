@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,5 +77,6 @@ test('the overview ETag changes when a decision is made (no stale dashboard numb
   const a = await get(); const ea = a.headers.get('etag'); assert.ok(ea);
   const same = await s.app.request('/api/overview?range=30d', { headers: { 'accept-encoding': 'gzip', 'if-none-match': ea! } }); assert.equal(same.status, 304);
   await s.post('/api/items/1/offers/1/decision', { status: 'rejected' });
-  const b = await get(); assert.notEqual(b.headers.get('etag'), ea); assert.equal(((await b.json()) as any).stats.pending, 1);
+  const b = await get(); assert.notEqual(b.headers.get('etag'), ea); const raw = Buffer.from(await b.arrayBuffer()); const body = JSON.parse((b.headers.get('content-encoding') === 'gzip' ? gunzipSync(raw) : raw).toString());   // (the body is only compressed above a size threshold)
+  assert.equal(body.stats.pending, 1);
 });

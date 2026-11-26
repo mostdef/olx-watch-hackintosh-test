@@ -56,7 +56,7 @@ const zl = (v: number | null) => (v == null ? '' : ` · ${Math.round(v).toLocale
 export function alertPayload(item: { id: number; name: string }, offers: { title: string; price: number | null }[], count: number): PushPayload {
   const n = offers.length;
   return {
-    title: cut(`${item.name}: ${n} new offer${n > 1 ? 's' : ''}`, 80),
+    title: cut(`${item.name}: ${n} new offer${n > 1 ? 's' : ''}${(offers as any[]).some((o) => o.auto) ? ` (${(offers as any[]).filter((o) => o.auto).length} auto-approved)` : ''}`, 80),
     body: cut(offers.slice(0, 2).map((o) => cut(o.title, 60) + zl(o.price)).join('\n') + (n > 2 ? `\n+${n - 2} more` : ''), 180),
     url: `/#/item/${item.id}/pending`, count, tag: `alert-${item.id}`,
   };

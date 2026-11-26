@@ -287,3 +287,7 @@ button.tag.moved:active { background: rgba(167,139,250,.25); }
 .ord-card.ord-armed { box-shadow: 0 0 0 1px rgba(94,224,255,.45); transform: scale(1.01); transition: transform .12s, box-shadow .12s; }
 
 .sugg { padding: 10px; border: 1px solid rgba(94,224,255,.3); border-radius: 12px; background: rgba(94,224,255,.04); } .sugg .sg { margin-top: 8px; } .sugg .sg-t { font-size: 12px; margin-bottom: 4px; } .sugg .chips { display: flex; flex-wrap: wrap; gap: 8px; } .sugg .chip { min-height: 38px; }
+
+.tag.auto { color: #c4b5fd; border-color: rgba(196,181,253,.55); background: rgba(167,139,250,.14); }
+.autobar { margin-top: 2px; } .autobar .btn { min-height: 38px; } .aplog { padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13px; } .aplog a { display: block; }
+.autolist { margin-top: 20px; } .autolist h2 { font-size: 15px; margin: 0 0 4px; } .autorow { display: flex; justify-content: space-between; align-items: center; min-height: 46px; padding: 8px 14px; margin-top: 8px; border: 1px solid rgba(196,181,253,.35); border-radius: 12px; color: var(--text); text-decoration: none; } .autorow b { color: #c4b5fd; }

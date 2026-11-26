@@ -1,3 +1,5 @@
+import { log } from './log.ts';
+import { runAutopilot } from './core/autopilot.ts';
 import { scopeAttrCtx } from './core/attrscope.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { DB, PHOTO_DIR, nowIso } from './db.ts';
@@ -66,6 +68,8 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
     const at = startedAt; // one timestamp per pass so removal detection is exact
     await yieldLoop();
     const r = ingestObservation(db, itemId, offers, at, complete);
+    // autopilot looks only at offers that are new for the item; never at the opening snapshot or the first scan after a search edit
+    try { const prev = item as any; runAutopilot(db, itemId, r.newOffers, { at, baseline: !prev.baseline_at, afterEdit: !!prev.scope_changed_at && (!prev.last_run_at || prev.scope_changed_at > prev.last_run_at) }); } catch (e) { log('error', 'autopilot failed', { item: itemId, error: String(e) }); }
     await yieldLoop();
     sum.newOffers = r.newOffers.length;
     sum.priceChanges = r.priceChanges.length;

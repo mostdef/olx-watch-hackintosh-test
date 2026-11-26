@@ -110,8 +110,9 @@ export async function sendAlertForItem(db: DB, itemId: number, deps: MailDeps): 
   if (plan.state === 'throttled') return 'throttled';
   const d = plan.digest!, offers = plan.offers, item = plan.item!;
   const one = { ...d, items: [{ ...d.items[0], price_changes: [], removed: [], new_offers: offers }], totals: { ...d.totals, new_offers: offers.length, price_changes: 0, removed: 0 } };
-  const html = renderDigestHtml(one, { hideEmpty: true, heading: 'New offers to review' });
-  const subject = `${item.name}: ${offers.length} new offer${offers.length > 1 ? 's' : ''} to review`;
+  const html = renderDigestHtml(one, { hideEmpty: true, heading: offers.every((o) => o.auto) ? 'New offers (approved by autopilot)' : 'New offers to review' });
+  const nAuto = offers.filter((o) => o.auto).length;
+  const subject = `${item.name}: ${offers.length} new offer${offers.length > 1 ? 's' : ''}${nAuto === offers.length ? ' approved by autopilot' : nAuto ? ` (${nAuto} auto-approved)` : ' to review'}`;
   const id = createRow(db, { kind: 'alert', itemId, since: plan.since!, until: plan.until!, count: offers.length, subject, html, status: 'pending', now });
   return (await attempt(db, id, deps)) as AlertResult;
 }

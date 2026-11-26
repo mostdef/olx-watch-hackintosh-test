@@ -13,6 +13,7 @@ import { buildSearchUrl, parseSearchUrl, scopeReason, scopeReasonEx } from './ol
 import { cleanAttrFilters, attributesCachedSync, loadAttributes, ATTR_KEYS } from './olx/attributes.ts';
 import { generationsFor } from './olx/generations.ts';
 import { scopeAttrCtx } from './core/attrscope.ts';
+import { backlogCandidates, approveBacklog, logAutopilot } from './core/autopilot.ts';
 import { CategoryIndex, loadCategories } from './olx/categories.ts';
 import { parseListingPage, smallPhotoUrl } from './olx/parse.ts';
 import { supportsYear, YEAR_PREFIXES } from './olx/capabilities.ts';
@@ -44,11 +45,11 @@ const sinceFor = (r: string | undefined) => {
   return span == null ? null : Date.now() - span;
 };
 
-const ITEM_FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'generation', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted'] as const;
+const ITEM_FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'generation', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted', 'autopilot'] as const;
 // edits to these change *which offers belong to the item*
 const SCOPE_FIELDS = ['query', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'extra_params', 'require_terms', 'exclude_terms'] as const;
 const clean = (k: string, v: any) => {
-  if (k === 'enabled' || k === 'muted') return v ? 1 : 0;
+  if (k === 'enabled' || k === 'muted' || k === 'autopilot') return v === true || v === 1 || v === '1' || (k !== 'autopilot' && !!v) ? 1 : 0;
   if (k === 'attr_filters') { const c = cleanAttrFilters(v); return c ? JSON.stringify(c) : null; }
   if (k === 'attr_unknown_ok') return v === 1 || v === true || v === '1' ? 1 : 0;
   if (k === 'generation') return typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) : null;
@@ -116,6 +117,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       if (r.status === 'approved' && !r.gone) out.active_approved += r.c;
       if (r.gone) out.removed += r.c;
     }
+    (out as any).auto = (db.prepare(`SELECT COUNT(*) c FROM offer_items WHERE item_id=? AND auto=1 AND status='approved' AND out_of_scope=0 AND removed_at IS NULL`).get(itemId) as any).c;
     return out;
   };
   const lastRun = (itemId: number) => db.prepare('SELECT * FROM scrape_runs WHERE item_id=? ORDER BY id DESC LIMIT 1').get(itemId) as any;
@@ -364,6 +366,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const keys = ITEM_FIELDS.filter((k) => k in b || (k === 'category_path' && 'category_id' in b) || (k === 'radius_km' && 'location' in b));
     bump();
     if (keys.length) db.prepare(`UPDATE items SET ${keys.map((k) => k + '=?').join(',')} WHERE id=?`).run(...(keys.map((k) => vm[k]) as any), id);
+    if (keys.includes('autopilot') && vm.autopilot !== old.autopilot) { db.prepare('UPDATE items SET autopilot_paused_at=NULL, autopilot_note=NULL WHERE id=?').run(id); logAutopilot(db, id, null, vm.autopilot ? 'enabled' : 'disabled', null); }
     const changed = SCOPE_FIELDS.some((k) => (old[k] ?? null) !== (vm[k] ?? null));
     let flagged = 0;
     if (changed) { flagged = flagOutOfScope(db, id, nowIso(), scopeReason); queueScan(id); }
@@ -394,6 +397,28 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const generations: Record<string, any[]> = {}; const model = r.attrs.find((a) => a.key === 'model');
     for (const v of model?.values ?? []) { const g = generationsFor(cat.path, v.value); if (g.length) generations[v.value] = g; }
     return c.json({ category: { id: cat.id, name: cat.name, path: cat.path }, source: r.source, fetched_at: r.fetched_at, attrs: r.attrs, generations, keys: Object.keys(ATTR_KEYS) });
+  });
+
+  // ---- autopilot: resume after the flood rail, the explicit one-time backlog action, and the decision log (viewable and exportable) ----
+  app.post('/api/items/:id/autopilot/resume', (c) => {
+    const id = Number(c.req.param('id')); if (!itemRow(id)) return c.json({ error: 'not found' }, 404);
+    db.prepare('UPDATE items SET autopilot_paused_at=NULL, autopilot_note=NULL WHERE id=?').run(id); logAutopilot(db, id, null, 'resumed', null); bump(); return c.json({ ok: true });
+  });
+  app.get('/api/items/:id/autopilot/backlog', (c) => { const id = Number(c.req.param('id')); if (!itemRow(id)) return c.json({ error: 'not found' }, 404); const l = backlogCandidates(db, id); return c.json({ count: l.length, offers: l }); });
+  app.post('/api/items/:id/autopilot/backlog', async (c) => {
+    const id = Number(c.req.param('id')); const it = itemRow(id); if (!it) return c.json({ error: 'not found' }, 404);
+    if (!it.autopilot) return c.json({ error: 'Turn autopilot on for this item first.' }, 409);
+    const b = await c.req.json().catch(() => null); if (!Array.isArray(b?.ids) || b.ids.length > 1000) return c.json({ error: 'ids required' }, 400);
+    return c.json({ ok: true, ids: approveBacklog(db, id, b.ids.map(String)) });
+  });
+  app.get('/api/items/:id/autopilot/log', (c) => {
+    const id = Number(c.req.param('id')); const it = itemRow(id); if (!it) return c.json({ error: 'not found' }, 404);
+    const rows = db.prepare(`SELECT a.at, a.item_id, a.offer_id, a.action, a.detail, o.title, o.price FROM autopilot_log a LEFT JOIN offers o ON o.id=a.offer_id WHERE a.item_id=? ORDER BY a.id DESC LIMIT ?`).all(id, c.req.query('format') === 'csv' ? 100000 : Math.max(1, Math.min(500, Number(c.req.query('limit')) || 100))) as any[];
+    const list = rows.map((r) => ({ ...r, detail: JSON.parse(r.detail || 'null') }));
+    if (c.req.query('format') !== 'csv') return c.json(list);
+    const cell = (v: unknown) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };   // (offer titles are untrusted: no spreadsheet formulas)
+    const csv = ['at,item_id,offer_id,action,title,price,detail', ...list.map((r) => [r.at, r.item_id, r.offer_id, r.action, r.title, r.price, JSON.stringify(r.detail)].map(cell).join(','))].join('\n');
+    return new Response(csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="autopilot-item-${id}.csv"`, 'cache-control': 'no-store' } });
   });
 
   /** Live preview: one result page, nothing is stored. */
@@ -456,8 +481,9 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const view = q('view') ?? 'pending';
     const where = view === 'removed' ? `oi.removed_at IS NOT NULL AND oi.status != 'rejected' AND oi.out_of_scope=0`
       : view === 'scope' ? `oi.out_of_scope=1 AND oi.status != 'rejected'`
+      : view === 'auto' ? `oi.auto=1 AND oi.status='approved' AND oi.removed_at IS NULL AND oi.out_of_scope=0`
       : `oi.status = ?` + (view === 'approved' ? ' AND oi.removed_at IS NULL' : '') + (view === 'rejected' ? '' : ' AND oi.out_of_scope=0');
-    const args: any[] = [...(id ? [id] : []), ...(view === 'removed' || view === 'scope' ? [] : [view])];
+    const args: any[] = [...(id ? [id] : []), ...(view === 'removed' || view === 'scope' || view === 'auto' ? [] : [view])];
     const itemCond = id ? 'oi.item_id=? AND' : '';
     const limit = Math.max(1, Math.min(500, Number(q('limit')) || 500)), offset = Math.max(0, Number(q('offset')) || 0);
     const yc = supportsYear((itemRow(id) as any)?.category_path);
@@ -468,7 +494,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.category_id, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen,
         ${extra}
         ${deck ? 'substr(o.description,1,260) AS desc,' : ''}
-        oi.item_id, (SELECT name FROM items WHERE id=oi.item_id) AS item_name, oi.status, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
+        oi.item_id, (SELECT name FROM items WHERE id=oi.item_id) AS item_name, oi.status, oi.auto, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
         (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) AS first_price,
         CASE WHEN o.price IS NOT NULL AND (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) > 0
              THEN (o.price - (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1)) * 1.0 / (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) END AS chg
@@ -500,7 +526,9 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const rows = db.prepare(`SELECT i.id, i.name, COUNT(*) AS pending, MIN(oi.first_seen) AS oldest, MAX(oi.first_seen) AS newest FROM items i JOIN offer_items oi ON oi.item_id=i.id AND oi.status='pending' AND oi.out_of_scope=0 GROUP BY i.id ORDER BY ${customOrder(db) ? orderBy(db, '', 'i.') : 'pending DESC, i.name'}`).all() as any[];
     const top = db.prepare(`SELECT o.id, o.photos_local, o.photos_remote, o.title FROM offer_items oi JOIN offers o ON o.id=oi.offer_id WHERE oi.item_id=? AND oi.status='pending' AND oi.out_of_scope=0 ORDER BY oi.first_seen DESC LIMIT 3`);
     const cats = rows.map((r) => ({ ...r, stack: (top.all(r.id) as any[]).map((t) => { const l = JSON.parse(t.photos_local || '[]'); const rm = JSON.parse(t.photos_remote || '[]'); return { id: t.id, photo: l[0] ?? null, remote: l[0] ? null : rm[0] ?? null }; }) }));
-    return c.json({ total: cats.reduce((a, x) => a + x.pending, 0), categories: cats });
+    // autopilot approvals are listed next to the pending categories, never mixed into the pending numbers
+    const auto = db.prepare(`SELECT i.id, i.name, COUNT(*) AS auto, i.autopilot_paused_at AS paused FROM items i JOIN offer_items oi ON oi.item_id=i.id AND oi.auto=1 AND oi.status='approved' AND oi.out_of_scope=0 AND oi.removed_at IS NULL GROUP BY i.id ORDER BY ${customOrder(db) ? orderBy(db, '', 'i.') : 'auto DESC, i.name'}`).all();
+    return c.json({ total: cats.reduce((a, x) => a + x.pending, 0), categories: cats, auto });
   });
   // bulk shortcuts: preview which pending offers a quick filter would touch (the decision itself is a normal bulk decision)
   app.get('/api/items/:id/bulk-preview', (c) => {
@@ -535,7 +563,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     if (!row) return c.json({ error: 'not found' }, 404);
     const history = db.prepare('SELECT observed_at AS t, price, currency FROM price_history WHERE offer_id=? ORDER BY observed_at').all(row.id);
     const baselines = (db.prepare('SELECT DISTINCT i.baseline_at b FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=? AND i.baseline_at IS NOT NULL').all(row.id) as any[]).map((r) => r.b);
-    const links = db.prepare(`SELECT oi.item_id, i.name AS item_name, oi.status, oi.decided_at, oi.first_seen, oi.last_seen, oi.removed_at, oi.out_of_scope, oi.moved_from
+    const links = db.prepare(`SELECT oi.item_id, i.name AS item_name, oi.status, oi.auto, oi.decided_at, oi.first_seen, oi.last_seen, oi.removed_at, oi.out_of_scope, oi.moved_from
       FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=?`).all(row.id);
     const moves = db.prepare(`SELECT m.id, m.at, m.mode, m.undone_at, m.from_item, m.to_item, fi.name AS from_name, ti.name AS to_name FROM offer_moves m LEFT JOIN items fi ON fi.id=m.from_item LEFT JOIN items ti ON ti.id=m.to_item WHERE m.offer_id=? ORDER BY m.id DESC`).all(row.id);
     const arow = db.prepare('SELECT status, photos_saved, photos_total, html_state, bytes, attempts, error, completed_at FROM archive WHERE offer_id=?').get(row.id) as any;

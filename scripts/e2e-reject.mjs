@@ -420,6 +420,28 @@ await step('Deck tools sheet and the item page both have an Edit search entry; t
   const onEdit = await ev('location.hash'), focus = await ev(`document.activeElement?.id`); await tap('[data-step="2"]'); await sleep(700); const cat = await ev(`!!document.getElementById('w-catq')`);
   await goto(`#/item/${T.id}`); await sleep(1500); const itemEdit = await ev(`!![...document.querySelectorAll('a,button')].some(e=>/Edit search/.test(e.innerText))`);
   return sheet && onEdit === `#/item/${T.id}/edit` && focus === 'w-exc' && cat && itemEdit ? 'deck tools sheet -> Edit search on Filters (Exclude focused) -> category step in one tap; item page has Edit search' : `FAIL sheet=${sheet} hash=${onEdit} focus=${focus} cat=${cat} itemEdit=${itemEdit}`; });
+
+// ---- autopilot: off by default, explicit toggle, explicit one-time backlog action with undo, auto-approved view and marker, log ----
+await step('Autopilot: off by default; turning it on changes nothing; backlog action approves only after confirmation, with Undo, marker, view, Inbox count and log', async () => {
+  const items0 = (await api('/overview?range=30d')).items; if ((await Promise.all(items0.map(async (i) => (await api(`/items/${i.id}`)).item.autopilot))).some(Boolean)) console.log('   (note: some item already has autopilot on in this copy)');
+  let T = null, n = 0; for (const i of items0.filter((x) => x.counts.pending > 0).sort((a, b) => b.counts.pending - a.counts.pending)) { if ((await api(`/items/${i.id}`)).item.autopilot) continue; const b = await api(`/items/${i.id}/autopilot/backlog`); if (b.count > n) { T = i; n = b.count; } } if (!T) return 'skip (no pending offer qualifies in this copy)';
+  const stat = async () => (await api(`/items/${T.id}`)).counts;
+  await goto(`#/item/${T.id}/pending`); await sleep(1500); const label0 = await ev(`document.getElementById('ap-toggle')?.innerText`); const c0 = await stat();
+  await tap('#ap-toggle'); await sleep(2500); const label1 = await ev(`document.getElementById('ap-toggle')?.innerText`), c1 = await stat(), btn = await ev(`document.getElementById('ap-bl')?.innerText`);
+  await tap('#ap-bl'); await sleep(900); const listed = await ev(`document.querySelectorAll('#sheet .aplog').length`), c2 = await stat(); await tap('#sheet #ap-go'); await sleep(2500);
+  const c3 = await stat(), toast = await ev(`document.querySelector('.toast')?.innerText.replace(/\\n/g,' ')`);
+  await goto(`#/item/${T.id}/auto`); await sleep(1800); const chips = await ev(`document.querySelectorAll('.offer .tag.auto').length`), tab = await ev(`document.querySelector('#tabs [data-t=auto]')?.innerText.replace(/\\s+/g,' ')`);
+  await ev("localStorage.removeItem('olxw.inbox')"); await goto('#/inbox'); await sleep(1500); const row = await ev(`[...document.querySelectorAll('.autorow')].find(a=>a.getAttribute('href')==='#/item/${T.id}/auto')?.innerText.replace(/\\n/g,' ')`);
+  await goto(`#/item/${T.id}/auto`); await sleep(1800);
+  const first = await ev(`document.querySelector('.offer')?.dataset.oid`); await tap(`.offer[data-oid="${first}"] [data-d=pending]`); await sleep(1500); const back = (await api(`/offers/${first}`)).links.find((l) => l.item_id === T.id);
+  await goto(`#/item/${T.id}/auto`); await sleep(1500); await tap('#ap-log'); await sleep(1500); const logRows = await ev(`document.querySelectorAll('#sheet .aplog').length`), csv = await ev(`!!document.querySelector('#sheet a[href$="format=csv"]')`);
+  const cc = await api('/counts-check'); await postJ(`/items/${T.id}/autopilot/log`, {}).catch(() => {});
+  await fetch(`${BASE}/api/items/${T.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ autopilot: 0 }) });
+  const ok = label0 === 'Off' && label1 === 'On' && c1.pending === c0.pending && c1.auto === 0 && /Also auto-approve/.test(btn || '') && listed > 0 && c2.auto === 0 && c3.auto > 0 && c3.pending === c0.pending - c3.auto && /Undo/.test(toast) && chips > 0 && /Auto-approved/.test(tab) && back.status === 'pending' && back.auto === 0 && !!row && logRows > 0 && csv && cc.consistent;
+  return ok ? `${T.name}: Off -> On (pending unchanged ${c1.pending}), "${btn}", confirmed -> ${c3.auto} auto-approved (toast with Undo), ${chips} marked cards, tab "${tab}", Inbox row "${row}", card Back to pending works, log ${logRows} entries + CSV, counts consistent` : `FAIL l0=${label0} l1=${label1} c0=${JSON.stringify(c0)} c1=${JSON.stringify(c1)} btn=${btn} listed=${listed} c3=${JSON.stringify(c3)} toast=${toast} chips=${chips} tab=${tab} back=${JSON.stringify(back)} row=${row} log=${logRows} csv=${csv} cc=${cc.consistent}`; });
+await step('Autopilot: the edit form has the same toggle, off by default for a new item', async () => {
+  await goto('#/new'); await sleep(1500); await ev(`(()=>{const n=document.getElementById('w-name'); n.value='zzz auto test'; n.dispatchEvent(new Event('input',{bubbles:true})); return 1})()`); await tap('[data-step="3"]'); await sleep(900);
+  const has = await ev(`!!document.getElementById('w-auto')`), on = await ev(`document.getElementById('w-auto')?.checked`); return has && on === false ? 'present and unchecked' : `FAIL has=${has} checked=${on}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

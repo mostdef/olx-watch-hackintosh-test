@@ -85,9 +85,11 @@ export type Decision = 'pending' | 'approved' | 'rejected';
 /** Approve / reject / reset an offer for one item. Fully reversible. */
 export function setDecision(db: DB, itemId: number, offerId: string, status: Decision, at = new Date().toISOString()): boolean {
   bump();
+  const wasAuto = !!(db.prepare('SELECT auto FROM offer_items WHERE item_id=? AND offer_id=?').get(itemId, offerId) as any)?.auto;
   const r = db
-    .prepare(`UPDATE offer_items SET status=?, decided_at=?, out_of_scope=CASE WHEN ?='approved' THEN 0 ELSE out_of_scope END WHERE item_id=? AND offer_id=?`)
+    .prepare(`UPDATE offer_items SET status=?, decided_at=?, auto=0, out_of_scope=CASE WHEN ?='approved' THEN 0 ELSE out_of_scope END WHERE item_id=? AND offer_id=?`)
     .run(status, status === 'pending' ? null : at, status, itemId, offerId);
+  if (wasAuto) db.prepare('INSERT INTO autopilot_log (at, item_id, offer_id, action, detail) VALUES (?,?,?,?,?)').run(at, itemId, offerId, status === 'approved' ? 'confirmed' : 'undone', JSON.stringify({ status }));
   const ok = Number(r.changes) > 0;
   if (ok && status === 'approved') hooks.onApproved?.(offerId);   // start the permanent archive of this offer right away
   return ok;

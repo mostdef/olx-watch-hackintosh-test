@@ -5,7 +5,7 @@ export const BASE_URL = () => (process.env.BASE_URL ?? `http://localhost:${proce
 
 export interface DigestOffer {
   id: string; title: string; price: number | null; currency: string | null; location: string | null;
-  status: 'pending' | 'approved' | 'rejected'; url: string; app_url: string; photo_url: string | null; photo_remote_url: string | null; first_seen: string;
+  status: 'pending' | 'approved' | 'rejected'; auto: boolean; url: string; app_url: string; photo_url: string | null; photo_remote_url: string | null; first_seen: string;
 }
 export interface DigestChange { offer_id: string; title: string; from: number; to: number; pct: number; at: string; status: string; url: string; app_url: string }
 export interface DigestItem {
@@ -25,7 +25,7 @@ function offerRows(base: string, db: DB, sql: string, ...args: any[]): DigestOff
   return (db.prepare(sql).all(...args) as any[]).map((r) => {
     const local: string[] = JSON.parse(r.photos_local || '[]'), remote: string[] = JSON.parse(r.photos_remote || '[]');
     return {
-      id: r.id, title: r.title, price: r.price, currency: r.currency, location: r.location, status: r.status, url: r.url,
+      id: r.id, title: r.title, price: r.price, currency: r.currency, location: r.location, status: r.status, auto: !!r.auto, url: r.url,
       app_url: `${base}/#/offer/${r.id}`, first_seen: r.first_seen,
       photo_url: local[0] ? `${base}/photos/${local[0]}` : null, photo_remote_url: remote[0] ?? null,
     };
@@ -37,7 +37,7 @@ export function buildDigest(db: DB, sinceIso: string, onlyItem?: number, untilIs
   const until = untilIso ?? '9999';
   const base = (baseUrl ?? BASE_URL()).replace(/\/+$/, '');
   const items = (db.prepare('SELECT id, name FROM items WHERE (? IS NULL OR id=?) ORDER BY id').all(onlyItem ?? null, onlyItem ?? null) as any[]).map((it): DigestItem => {
-    const cols = `o.id,o.title,o.price,o.currency,o.location,o.url,o.photos_local,o.photos_remote,oi.status,oi.first_seen`;
+    const cols = `o.id,o.title,o.price,o.currency,o.location,o.url,o.photos_local,o.photos_remote,oi.status,oi.auto,oi.first_seen`;
     // new = first seen by this item after `since`, excluding the opening snapshot (baseline) pass
     const new_offers = offerRows(base, db, `SELECT ${cols} FROM offer_items oi JOIN offers o ON o.id=oi.offer_id JOIN items i ON i.id=oi.item_id
        WHERE oi.item_id=? AND oi.out_of_scope=0 AND oi.moved_from IS NULL AND oi.first_seen > ? AND oi.first_seen <= ? AND oi.status!='rejected' AND (i.baseline_at IS NULL OR oi.first_seen > i.baseline_at) ORDER BY oi.first_seen DESC`, it.id, sinceIso, until);
@@ -69,7 +69,7 @@ export function renderDigestHtml(d: Digest, opts: { hideEmpty?: boolean; heading
   const th = 'font:600 11px Arial,sans-serif;color:#667;text-transform:uppercase;letter-spacing:.06em;padding:14px 0 6px';
   const link = 'color:#0a7ea4;text-decoration:none';
   const offerRow = (o: DigestOffer) => `<tr><td width="76" style="padding:6px 10px 6px 0;vertical-align:top">${o.photo_remote_url ? `<img src="${esc(o.photo_remote_url)}" width="64" height="64" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:6px;display:block">` : ''}</td>
-    <td style="padding:6px 0;vertical-align:top;font:14px Arial,sans-serif;color:#111"><a href="${esc(o.app_url)}" style="${link};font-weight:bold">${esc(o.title)}</a><br><span style="color:#667;font-size:12px">${esc(o.location ?? '')} · <a href="${esc(o.url)}" style="${link}">OLX ↗</a>${o.status === 'approved' ? ' · approved' : ''}</span></td>
+    <td style="padding:6px 0;vertical-align:top;font:14px Arial,sans-serif;color:#111"><a href="${esc(o.app_url)}" style="${link};font-weight:bold">${esc(o.title)}</a><br>${o.auto ? '<span style="font-size:11px;color:#6d28d9;border:1px solid #c4b5fd;border-radius:4px;padding:0 4px">auto-approved</span> ' : ''}<span style="color:#667;font-size:12px">${esc(o.location ?? '')} · <a href="${esc(o.url)}" style="${link}">OLX ↗</a>${o.status === 'approved' ? ' · approved' : ''}</span></td>
     <td align="right" style="padding:6px 0 6px 10px;vertical-align:top;font:bold 15px Arial,sans-serif;color:#111;white-space:nowrap">${esc(zl(o.price))}</td></tr>`;
   const chRow = (c: DigestChange) => `<tr><td style="padding:5px 0;font:14px Arial,sans-serif"><a href="${esc(c.app_url)}" style="${link}">${esc(c.title)}</a></td>
     <td align="right" style="padding:5px 0 5px 10px;font:bold 13px Arial,sans-serif;white-space:nowrap;color:${c.to < c.from ? '#0a8f4e' : '#c0293f'}">${c.to < c.from ? '▼' : '▲'} ${esc(zl(c.from))} → ${esc(zl(c.to))} (${c.pct > 0 ? '+' : ''}${c.pct.toFixed(1)}%)</td></tr>`;

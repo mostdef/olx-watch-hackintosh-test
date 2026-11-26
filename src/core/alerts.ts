@@ -23,7 +23,7 @@ export function planAlert(db: DB, itemId: number, o: { now: Date; cursor: string
   const since = o.cursor ?? item.baseline_at; // never alert about the opening snapshot
   const until = windowEnd(db, o.now);
   const digest = buildDigest(db, since, itemId, until, o.baseUrl);
-  const offers = digest.items[0]?.new_offers.filter((x) => x.status === 'pending') ?? []; // never rejected ones
+  const offers = digest.items[0]?.new_offers.filter((x) => x.status === 'pending' || x.auto) ?? []; // never rejected ones; autopilot approvals are news too (the owner did not see them)
   const base = { item, since, until, offers, digest };
   if (!offers.length) return { state: 'none', offers: [] };
   if (!o.enabled) return { ...base, state: 'disabled' };

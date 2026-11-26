@@ -77,6 +77,10 @@ CREATE TABLE IF NOT EXISTS offer_items (
 );
 -- (item, offer) pairs the owner moved away: that item's search must never re-create the link
 CREATE TABLE IF NOT EXISTS offer_blocks (item_id INTEGER NOT NULL, offer_id TEXT NOT NULL, PRIMARY KEY (item_id, offer_id));
+CREATE TABLE IF NOT EXISTS autopilot_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, item_id INTEGER NOT NULL, offer_id TEXT, action TEXT NOT NULL, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_autolog_item ON autopilot_log(item_id, id);
 CREATE TABLE IF NOT EXISTS offer_moves (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   offer_id TEXT NOT NULL, from_item INTEGER NOT NULL, to_item INTEGER NOT NULL,
@@ -201,6 +205,8 @@ function migrate(db: DB) {
   }
   const lcols = (db.prepare('PRAGMA table_info(offer_items)').all() as { name: string }[]).map((c) => c.name);
   if (!lcols.includes('moved_from')) db.exec('ALTER TABLE offer_items ADD COLUMN moved_from INTEGER');
+  if (!lcols.includes('auto')) db.exec('ALTER TABLE offer_items ADD COLUMN auto INTEGER NOT NULL DEFAULT 0');   // 1 = approved by autopilot (a manual decision resets it)
+  for (const [c, t] of [['autopilot', 'INTEGER NOT NULL DEFAULT 0'], ['autopilot_paused_at', 'TEXT'], ['autopilot_note', 'TEXT']] as const) if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
   if (!lcols.includes('out_of_scope')) db.exec('ALTER TABLE offer_items ADD COLUMN out_of_scope INTEGER NOT NULL DEFAULT 0');
   for (const [c, t] of [['attr_filters', 'TEXT'], ['attr_unknown_ok', 'INTEGER NOT NULL DEFAULT 0'], ['generation', 'TEXT']] as const) if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
   if (!cols.includes('sort_order')) db.exec('ALTER TABLE items ADD COLUMN sort_order INTEGER');

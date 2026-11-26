@@ -21,4 +21,7 @@ export function makeDevData(prefix = 'olxw-dev-') {
   if (existsSync(join(prod, 'categories.json'))) linkSync(join(prod, 'categories.json'), join(tmp, 'categories.json'));
   return { dir: tmp, db: join(tmp, 'olx-watch.db'), prod };
 }
+/** For tests that tap "Back up now": pre-fill the throw-away backup mirror with hardlinks, so the backup has only the database left to do
+ *  (otherwise it clones the whole, ever-growing photo and archive store file by file). Deleting a link never touches the original. */
+export function seedBackupMirror(dir, backupDir) { for (const d of ['photos', 'archive']) linkTree(join(dir, d), join(backupDir, 'files', d)); }
 void statSync;

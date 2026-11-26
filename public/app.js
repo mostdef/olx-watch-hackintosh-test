@@ -2,6 +2,7 @@ import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
 import { suggestListName, categoryOf } from './suggest.js';
 import { makeSortable } from './drag.js';
+import { openScanPanel, closeScanPanel } from './scanlog.js';
 import { entrySort, sortsFor, sortShort, sortStore, normalizeSort, DEFAULT_SORT } from './sorts.js';
 import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
 const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
@@ -298,7 +299,7 @@ function setupPull() {
   const pull = createPull(cfg); const el = document.createElement('div'); el.id = 'ptr'; el.innerHTML = '<div class="pill-ptr"><span class="arr">↓</span><span class="txt">Pull to refresh</span></div>'; document.body.append(el);
   const pill = el.querySelector('.pill-ptr'), txt = el.querySelector('.txt'), arr = el.querySelector('.arr');
   const hscroll = (t) => { for (let n = t; n && n !== document.body; n = n.parentElement) { if (n.scrollWidth > n.clientWidth + 2 && /(auto|scroll)/.test(getComputedStyle(n).overflowX)) return true; } return false; };
-  const blocked = (t) => !refresher || refreshing || !!document.getElementById('sheet') || !!document.getElementById('viewer') || document.body.classList.contains('deck-open') || document.body.classList.contains('ord-dragging') || !!document.querySelector('.sortable.ord-edit') || !!t.closest?.('input,textarea,select,.chart,.seg,.tabs,.thumbs,.chips,.catlist');
+  const blocked = (t) => !refresher || refreshing || !!document.getElementById('sheet') || !!document.getElementById('scanpanel') || !!document.getElementById('viewer') || document.body.classList.contains('deck-open') || document.body.classList.contains('ord-dragging') || !!document.querySelector('.sortable.ord-edit') || !!t.closest?.('input,textarea,select,.chart,.seg,.tabs,.thumbs,.chips,.catlist');
   let onMove = null, onEnd = null;
   const draw = (off, armed) => { pill.style.transition = 'none'; pill.style.transform = `translate3d(0,${off - 56}px,0)`; pill.style.opacity = String(Math.min(1, off / 36)); el.classList.toggle('armed', armed); arr.textContent = '↓'; txt.textContent = armed ? 'Release to refresh' : 'Pull to refresh'; };
   const settle = (to, op) => { pill.style.transition = 'transform .25s cubic-bezier(.2,.8,.2,1), opacity .2s'; pill.style.transform = `translate3d(0,${to}px,0)`; pill.style.opacity = op; };
@@ -311,7 +312,7 @@ function setupPull() {
     document.addEventListener('touchmove', onMove, { passive: false }); document.addEventListener('touchend', onEnd); document.addEventListener('touchcancel', onEnd);
   }, { passive: true });
 }
-const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; scrollOff?.(); scrollOff = null; closeSheet(); refresher = null; while (leaveFns.length) { try { leaveFns.pop()(); } catch { /* ignore */ } } };
+const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; scrollOff?.(); scrollOff = null; closeSheet(); closeScanPanel(); refresher = null; while (leaveFns.length) { try { leaveFns.pop()(); } catch { /* ignore */ } } };
 
 /* ---------- shell: status + banner ---------- */
 async function refreshShell(overview) {
@@ -337,6 +338,15 @@ function setPending(n) {
 }
 /** Badge = pending offers awaiting review = the Inbox number (server-side single definition). */
 async function refreshBadge() { try { setPending((await api('/badge', { bg: true })).count); } catch { /* offline: keep last value */ } }
+
+/* ---------- scans: start one (or join the one already running) and watch it live ---------- */
+async function startScan(button, path, title, onEnd) {
+  button.disabled = true;
+  try { await api(path, { method: 'POST', body: {} }); }
+  catch (e) { if (e.status !== 409) { button.disabled = false; return toast(e.message, true); } }   // 409 = already running: attach to it instead of starting a second one
+  button.disabled = false;
+  openScanPanel({ title, onEnd });
+}
 
 /* ---------- views ---------- */
 async function viewDashboard() {
@@ -395,7 +405,7 @@ async function viewDashboard() {
     $('#ord-edit').onclick = () => { ordEdit = !ordEdit; sortable.setEdit(ordEdit); $('#ord-edit').textContent = ordEdit ? 'Done' : 'Edit order'; $('#ord-edit').setAttribute('aria-pressed', String(ordEdit)); };
     $('#ord-reset').onclick = async () => { try { await queue.drained(8000).catch(() => {}); await api('/items/order/reset', { method: 'POST', body: {} }); toast('Order reset to the standard order'); load(); } catch (er) { toast(er.message, true); } };
     $('#range').onclick = (e) => { const r = e.target.dataset.r; if (!r) return; range = r; store.set('range', r); load(); };
-    $('#runall').onclick = async (e) => { e.target.disabled = true; try { await api('/scrape', { method: 'POST', body: {} }); toast('Scan started — polite pace, ~4 requests per item'); } catch (er) { toast(er.message, true); } load(); };
+    $('#runall').onclick = (e) => startScan(e.currentTarget, '/scrape', 'Scan all', () => { if (/^#?\/?$/.test(location.hash)) load().catch(() => {}); });
     $('#add').onclick = () => { location.hash = '#/new'; };
   };
   await load();
@@ -482,7 +492,7 @@ async function viewItem(id, tab) {
       <div class="row between"><div><a class="muted" href="#/">← Dashboard</a><h1 style="margin-top:4px" id="itemtitle">${esc(it.name)}</h1>
         <div class="muted" style="font-size:12.5px">${d.category.length ? esc(d.category.join(' › ')) + ' · ' : ''}Search “${esc(it.query)}”${it.location ? ` · ${esc(it.location)}${it.radius_km ? ' +' + it.radius_km + ' km' : ''}` : ''}${it.condition ? ' · ' + it.condition : ''}${it.price_min != null || it.price_max != null ? ` · ${it.price_min ?? 0}–${it.price_max ?? '∞'} zł` : ''}${d.yearSupported && (it.year_min != null || it.year_max != null) ? ` · year ${it.year_min ?? '…'}–${it.year_max ?? '…'}${it.year_unknown_ok === 0 ? ' (known only)' : ' (+unknown)'}` : ''}${(() => { try { const a = JSON.parse(it.attr_filters || 'null'); return a ? Object.entries(a).map(([k, v]) => ` · ${esc(k.replace('car_body', 'body').replace('petrol', 'fuel'))} <span class="mono">${esc(v.join('|'))}</span>`).join('') + (it.attr_unknown_ok ? ' (+unknown)' : '') : ''; } catch { return ''; } })()}${it.generation ? ` · generation <span class="mono">${esc(it.generation)}</span>` : ''}${it.require_terms ? ` · must match <span class="mono">${esc(it.require_terms)}</span>` : ''}${it.exclude_terms ? ` · exclude <span class="mono">${esc(it.exclude_terms)}</span>` : ''}</div></div>
         <div class="row"><div class="seg" id="range">${RANGES.map(([k, l]) => `<button data-r="${k}" class="${k === range ? 'on' : ''}">${l}</button>`).join('')}</div>
-          <button class="btn primary" id="scan" ${d.running ? 'disabled' : ''}>⟳ ${d.running ? 'Scanning…' : 'Scan now'}</button><button class="btn" id="edit">Edit search</button></div></div>
+          <button class="btn primary" id="scan">⟳ ${d.running ? 'Scanning… view log' : 'Scan now'}</button><button class="btn" id="edit">Edit search</button></div></div>
       ${autoBar(it)}
       <div class="urlbox"><div class="row between"><span class="muted" style="font-size:12px">Exact OLX search this item runs</span><a class="btn sm" href="${esc(d.openUrl)}" target="_blank" rel="noopener">Open on OLX ↗</a></div><code>${esc(d.openUrl)}</code>${d.searchUrl !== d.openUrl ? `<div class="muted" style="font-size:11.5px;margin-top:6px">OLX Sonar scans: <code style="display:inline">${esc(d.searchUrl)}</code>${d.yearSupported && (it.year_min != null || it.year_max != null) && it.year_unknown_ok !== 0 ? ' — the year range is applied locally so offers with an unknown year are kept' : ''}</div>` : ''}${it.condition ? `<div class="muted" style="font-size:11.5px;margin-top:4px">Condition “${it.condition}” is applied by olx-watch to offers that state it (the scan URL has no state filter).</div>` : ''}</div>
       ${lr && lr.status !== 'ok' && lr.message ? `<div class="panel" style="border-color:rgba(255,196,107,.4)">⚠ Last scan (${ago(lr.started_at)}): ${esc(lr.message)}</div>` : ''}
@@ -513,7 +523,7 @@ async function viewItem(id, tab) {
     $('#tmin').onchange = (e) => { showMin = e.target.checked; render(d, offers); }; $('#tavg').onchange = (e) => { showAvg = e.target.checked; render(d, offers); };
     $('#tlines').onchange = (e) => { showLines = e.target.checked; store.set('lines', showLines ? '1' : '0'); render(d, offers); };
     $('#tabs').onclick = (e) => { const t = e.target.closest('[data-t]')?.dataset.t; if (t) { store.set('tab', t); history.replaceState(null, '', `#/item/${id}/${t}`); viewRoute(); } };
-    $('#scan').onclick = async () => { try { await api(`/items/${id}/scrape`, { method: 'POST', body: {} }); toast('Scan started'); } catch (er) { toast(er.message, true); } load(); };
+    $('#scan').onclick = (e) => startScan(e.currentTarget, `/items/${id}/scrape`, `Scan · ${it.name}`, () => { if (location.hash.startsWith(`#/item/${id}`)) load().catch(() => {}); });
     $('#edit').onclick = () => { location.hash = `#/item/${id}/edit`; };
     $('#rejall')?.addEventListener('click', async () => { if (!confirm(`Reject all ${offers.length} pending offers for ${it.name}? You can restore them from the Rejected tab.`)) return; await api(`/items/${id}/decisions`, { method: 'POST', body: { ids: offers.map((o) => o.id), status: 'rejected' } }); toast('Rejected ' + offers.length); load(); });
     // merged sticky header: compact bar slides in once the big title has scrolled away (no layout jump: it is fixed)

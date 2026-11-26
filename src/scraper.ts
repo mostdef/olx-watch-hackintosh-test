@@ -9,6 +9,7 @@ import { parseListingPage, ParseError, type ParsedOffer } from './olx/parse.ts';
 import { buildSearchUrl, scopeReason } from './olx/search.ts';
 import { ingestObservation } from './core/ingest.ts';
 import { bump } from './core/version.ts';
+import { emit, holdScan, recordResult } from './core/scanlog.ts';
 
 export interface ItemRow {
   id: number; name: string; query: string; category_path: string | null; search_url: string | null;
@@ -32,6 +33,9 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
   if (!item) throw new Error('no such item');
   if (running.has(itemId)) throw new Error('already running');
   running.add(itemId);
+  const release = holdScan(), name = item.name;
+  emit('item', `${name} — scanning…`, 'info', itemId);
+  const known = db.prepare('SELECT 1 FROM offer_items WHERE item_id=? AND offer_id=?');
   const startedAt = nowIso();
   const runId = Number(db.prepare('INSERT INTO scrape_runs (item_id, started_at) VALUES (?,?)').run(itemId, startedAt).lastInsertRowid);
   const sum: RunSummary = { itemId, status: 'ok', pages: 0, found: 0, newOffers: 0, priceChanges: 0, removed: 0, message: null };
@@ -42,7 +46,7 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
     try {
       for (let p = 0; p < Math.min(item.max_pages, totalPages || 1); p++) {
         const url = buildSearchUrl(item, p);
-        const { html } = await client.getHtml(url);
+        const { html, cached } = await client.getHtml(url);
         await yieldLoop();
         const page = parseListingPage(html);
         await yieldLoop();
@@ -50,6 +54,9 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
         sum.pages++;
         totalPages = page.totalPages;
         for (const o of page.offers) collected.set(o.id, o);
+        // running counts: what OLX returned so far, and how much of it this item has never seen (before the item's own filters)
+        const fresh = [...collected.keys()].reduce((n, id) => n + (known.get(itemId, id) ? 0 : 1), 0);
+        emit('page', `${name} — page ${sum.pages}/${Math.max(1, Math.min(item.max_pages, totalPages || 1))}${cached ? ' (cached)' : ''} — ${collected.size} found, ${fresh} not seen before`, 'info', itemId);
         if (!page.offers.length) break;
       }
       if (totalPages > item.max_pages) {
@@ -62,6 +69,7 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
       complete = false;
       sum.status = e instanceof BlockedError ? 'blocked' : 'partial';
       sum.message = `Stopped after ${sum.pages} page(s): ${(e as Error).message}`;
+      emit('note', `${name} — page ${sum.pages + 1} failed: ${(e as Error).message}`, 'error', itemId);
     }
     const offers = [...collected.values()].filter((o) => !scopeReason({ require: item.require_terms, exclude: item.exclude_terms, condition: item.condition, price_min: item.price_min, price_max: item.price_max, year_min: item.year_min, year_max: item.year_max, year_unknown_ok: item.year_unknown_ok, ...scopeAttrCtx(item) }, o));
     sum.found = offers.length;
@@ -83,6 +91,11 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
     running.delete(itemId);
     db.prepare('UPDATE scrape_runs SET finished_at=?, status=?, pages=?, found=?, new_offers=?, price_changes=?, removed=?, message=? WHERE id=?')
       .run(nowIso(), sum.status, sum.pages, sum.found, sum.newOffers, sum.priceChanges, sum.removed, sum.message, runId);
+    const counts = `${sum.found} offer${sum.found === 1 ? '' : 's'}, ${sum.newOffers} new, ${sum.priceChanges} price change${sum.priceChanges === 1 ? '' : 's'}${sum.removed ? `, ${sum.removed} gone` : ''}`;
+    const failed = sum.status === 'error' || sum.status === 'blocked';
+    emit('item_done', failed ? `${name} — FAILED (${sum.status}): ${sum.message}` : `${name} — done (${sum.status}) — ${counts}${sum.message ? ` — ${sum.message}` : ''}`, failed ? 'error' : sum.status === 'partial' ? 'warn' : 'ok', itemId);
+    recordResult({ itemId, status: sum.status, found: sum.found, newOffers: sum.newOffers, priceChanges: sum.priceChanges });
+    release();
   }
   if (sum.status === 'ok' || sum.status === 'partial') {
     try { await scanHooks.afterScan?.(itemId, sum); } catch { /* alerts must never break a scan */ }
@@ -143,14 +156,20 @@ export function backfillPhotos(db: DB, client: OlxClient, limit = 5000) {
   return enqueuePhotos(db, client, rows.map((r) => r.id));
 }
 
-export async function scrapeAll(db: DB, client: OlxClient, opts: { onlyUnscanned?: boolean } = {}): Promise<RunSummary[]> {
-  const items = db.prepare(`SELECT id FROM items WHERE enabled=1 ${opts.onlyUnscanned ? 'AND baseline_at IS NULL' : ''} ORDER BY id`).all() as { id: number }[];
+export async function scrapeAll(db: DB, client: OlxClient, opts: { onlyUnscanned?: boolean; photos?: boolean } = {}): Promise<RunSummary[]> {
+  const items = db.prepare(`SELECT id, name FROM items WHERE enabled=1 ${opts.onlyUnscanned ? 'AND baseline_at IS NULL' : ''} ORDER BY id`).all() as { id: number; name: string }[];
   const out: RunSummary[] = [];
-  for (const it of items) {
-    if (running.has(it.id)) continue;
-    const s = await scrapeItem(db, client, it.id);
-    out.push(s);
-    if (s.status === 'blocked') break; // do not keep hammering a server that said no
-  }
+  if (!items.length) return out;
+  const release = holdScan();
+  emit('start', `Scanning ${items.length} item${items.length === 1 ? '' : 's'}${opts.onlyUnscanned ? ' that have no opening snapshot yet' : ''} — OLX is asked politely, a few seconds between pages`);
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (running.has(it.id)) { emit('note', `${it.name} — skipped, already being scanned`, 'warn', it.id); continue; }
+      const s = await scrapeItem(db, client, it.id, { photos: opts.photos });
+      out.push(s);
+      if (s.status === 'blocked') { const left = items.length - i - 1; if (left) emit('note', `Stopped: OLX is refusing requests, ${left} item${left === 1 ? '' : 's'} not scanned`, 'error'); break; } // do not keep hammering a server that said no
+    }
+  } finally { release(); }
   return out;
 }

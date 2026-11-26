@@ -19,6 +19,7 @@ import { parseListingPage, smallPhotoUrl } from './olx/parse.ts';
 import { supportsYear, YEAR_PREFIXES } from './olx/capabilities.ts';
 import { OlxClient } from './olx/client.ts';
 import { scrapeItem, scrapeAll, isRunning, photoQueueSize, runningItems } from './scraper.ts';
+import { scanActive, scanSession, scanStream } from './core/scanlog.ts';
 import { schedulerState } from './scheduler.ts';
 import { ensureThumb, THUMB_DIR } from './photos.ts';
 import { health, healthReport } from './health.ts';
@@ -572,7 +573,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
 
   let bg: Promise<unknown> | null = null;
   app.post('/api/scrape', (c) => {
-    if (bg) return c.json({ started: false, reason: 'a scrape is already running' }, 409);
+    if (bg || scanActive()) return c.json({ started: false, reason: 'a scrape is already running' }, 409);
     bg = scrapeAll(db, client).catch(() => {}).finally(() => { bg = null; });
     return c.json({ started: true }, 202);
   });
@@ -582,6 +583,13 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     if (isRunning(id)) return c.json({ started: false, reason: 'already running' }, 409);
     scrapeItem(db, client, id).catch(() => {});
     return c.json({ started: true }, 202);
+  });
+
+  // live scan log (Server-Sent Events): replays the current session, then follows it; reconnects resume after Last-Event-ID
+  app.get('/api/scan/status', (c) => { const s = scanSession(); return c.json({ active: scanActive(), session: s?.id ?? null, startedAt: s?.startedAt ?? null, events: s?.events.length ?? 0, running: runningItems() }, 200, { 'cache-control': 'no-store' }); });
+  app.get('/api/scan/stream', (c) => {
+    const [sid, seq] = String(c.req.header('last-event-id') ?? c.req.query('last') ?? '').split(':');
+    return new Response(scanStream({ session: sid || null, after: Number(seq) || 0, signal: c.req.raw.signal }), { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no' } });
   });
 
   // local photos

@@ -22,7 +22,7 @@ const db = openDb();
 log('info', 'boot', { pid: process.pid, node: process.version, cwd: process.cwd() });
 if ((db.prepare('SELECT COUNT(*) c FROM items').get() as any).c === 0) log('info', 'seeded items', { n: seedItems(db) });
 db.prepare("UPDATE scrape_runs SET status='error', finished_at=?, message='interrupted (process stopped)' WHERE status='running'").run(new Date().toISOString());
-const client = new OlxClient();
+const client = process.env.OLX_WATCH_FAKE_OLX === '1' ? (await import('./olx/fake.ts')).fakeOlxClient() : new OlxClient();   // fake: test servers only
 const mailCfg = getMailConfig();
 const pushCfg = getPushConfig();
 const app = createApp(db, client, mailCfg, { cfg: pushCfg });

@@ -148,6 +148,10 @@ scripts/monitor-setup.sh status | restart | install | uninstall
 
 Limits: the tailnet probe runs on the Mac, so it tests MagicDNS + `tailscale serve` + the app, not the radio path to the phone (use the phone fields, ping and "last request" for that). While the Mac sleeps nothing runs; that shows up as `GAP`/`WOKE_FROM_SLEEP` afterwards. The probe requests `/api/timing` (a 404) on purpose: the app does not add that path to its bounded phone request log.
 
+## Live scan log
+
+"Scan all now" (Dashboard) and an item's "Scan now" open a terminal-style panel that follows the scan: item, page N of M with running counts ("found / not seen before", i.e. before the item's filters), the result of each item (ok / partial with the page-cap sentence / failed with the OLX error), and a summary. Closing it does not stop anything; tapping the button again (or opening it during a scheduled scan) re-attaches to the same run. `GET /api/scan/stream` is Server-Sent Events: it replays the current (or last) run and resumes after `Last-Event-ID`; `GET /api/scan/status` says whether a scan is running. The log is in memory only (lost on restart). `scripts/e2e-scan.mjs` tests it against a scripted fake OLX (`OLX_WATCH_FAKE_OLX=1`, test servers only).
+
 ## Photos & phone performance
 Lists never load full-size photos: every stored photo gets a ~480 px JPEG thumbnail (`data/thumbs/`, created when the photo is stored, backfilled at startup, or on first request via `/thumbs/<offer>/<n>.jpg`);
 cards use lazy-loaded, explicitly sized `<img>` tags; only the offer page gallery loads originals (current photo + the next one). Photos and thumbnails are served `immutable`.

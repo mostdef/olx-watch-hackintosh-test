@@ -69,12 +69,12 @@ D.addEventListener('visibilitychange',hid);addEventListener('pagehide',function(
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="olx·watch">
+<meta name="apple-mobile-web-app-title" content="OLX Sonar">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="format-detection" content="telephone=no">
-<title>olx·watch</title>
+<title>OLX Sonar</title>
 <link rel="icon" type="image/png" href="/icons/icon-192.png">
-<link rel="alternate icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0e14'/%3E%3Cpath d='M5 21l7-8 5 5 10-12' fill='none' stroke='%235ee0ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="alternate icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0e14'/%3E%3Ccircle cx='16' cy='16' r='11' fill='none' stroke='%235ee0ff' stroke-width='2.4'/%3E%3Cpath d='M16 16L24 8' stroke='%235ee0ff' stroke-width='2.8' stroke-linecap='round'/%3E%3Ccircle cx='10' cy='12' r='2.6' fill='%23e9fbff'/%3E%3C/svg%3E">
 <style>
 /* critical CSS: the page is dark and has its header even while (or if) /style.css is slow or fails */
 html{background:#070a10;color:#e6ecf7}body{margin:0;background:#070a10;font:14px/1.5 -apple-system,system-ui,sans-serif;min-height:100vh}
@@ -92,7 +92,7 @@ main{padding:20px 14px 90px}
 <body>
 <div class="bg-glow" aria-hidden="true"></div>
 <header class="top">
-  <a class="brand" href="#/"><svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M5 21l7-8 5 5 10-12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>olx<em>·</em>watch</span></a>
+  <a class="brand" href="#/"><svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><g fill="none" stroke="currentColor"><circle cx="16" cy="16" r="13" stroke-width="2.4"/><circle cx="16" cy="16" r="7" stroke-width="1.8" opacity=".55"/></g><path d="M16 16L25 7" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="16" cy="16" r="2.2" fill="currentColor"/><circle cx="9.5" cy="11" r="2.6" fill="currentColor"/></svg><span>OLX <em>Sonar</em></span></a>
   <nav>
     <a href="#/" data-nav="dash">Dashboard</a>
     <a href="#/inbox" data-nav="inbox">Inbox <span class="pill" id="nav-pending" hidden></span></a>
@@ -105,8 +105,8 @@ main{padding:20px 14px 90px}
 <div id="banner"></div>
 <div id="installhint"></div>
 <main id="app"></main>
-<div id="bootmsg" style="padding:0 14px"><span id="bootmsg-t">Loading olx·watch…</span>
-<noscript>olx·watch needs JavaScript. Enable it in your browser settings.</noscript></div>
+<div id="bootmsg" style="padding:0 14px"><span id="bootmsg-t">Loading OLX Sonar…</span>
+<noscript>OLX Sonar needs JavaScript. Enable it in your browser settings.</noscript></div>
 <nav class="tabbar" aria-label="Main">
   <a href="#/" data-nav="dash"><svg viewBox="0 0 24 24"><path d="M3 17l6-7 4 4 8-9"/></svg><span>Dashboard</span></a>
   <a href="#/inbox" data-nav="inbox"><svg viewBox="0 0 24 24"><path d="M4 13l2-7h12l2 7v5H4zM4 13h5l1 2h4l1-2h5"/></svg><span>Inbox</span><b class="pill" id="tab-pending" hidden></b></a>

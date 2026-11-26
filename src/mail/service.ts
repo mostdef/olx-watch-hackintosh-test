@@ -68,7 +68,7 @@ const hasContent = (d: Digest) => d.totals.new_offers + d.totals.price_changes +
 
 export function digestSubject(d: Digest) {
   const T = d.totals;
-  return `olx·watch: ${T.new_offers} new, ${T.price_changes} price changes${T.removed ? `, ${T.removed} gone` : ''}`;
+  return `OLX Sonar: ${T.new_offers} new, ${T.price_changes} price changes${T.removed ? `, ${T.removed} gone` : ''}`;
 }
 
 /** Called every minute. Sends at most one digest per local day, once DIGEST_TIME has passed. Restart-safe via mail_log.day. */
@@ -87,7 +87,7 @@ export async function runDigestIfDue(db: DB, deps: MailDeps): Promise<'sent' | '
     return 'skipped';
   }
   const html = renderDigestHtml(d, { hideEmpty: true, heading: 'Daily digest' });
-  const id = createRow(db, { kind: 'digest', day: lp.date, since, until, count: d.totals.new_offers + d.totals.price_changes + d.totals.removed, subject: hasContent(d) ? digestSubject(d) : 'olx·watch: nothing new today', html, status: 'pending', now });
+  const id = createRow(db, { kind: 'digest', day: lp.date, since, until, count: d.totals.new_offers + d.totals.price_changes + d.totals.removed, subject: hasContent(d) ? digestSubject(d) : 'OLX Sonar: nothing new today', html, status: 'pending', now });
   return (await attempt(db, id, deps)) as 'sent' | 'retry' | 'failed';
 }
 
@@ -120,9 +120,9 @@ export async function sendAlertForItem(db: DB, itemId: number, deps: MailDeps): 
 /* ---------------- test + status ---------------- */
 
 export async function sendTestMail(db: DB, deps: MailDeps) {
-  const html = `<p style="font:15px Arial,sans-serif">olx·watch test email — if you can read this, Resend delivery works.</p><p style="font:13px Arial,sans-serif;color:#667">${new Date().toISOString()}</p>`;
+  const html = `<p style="font:15px Arial,sans-serif">OLX Sonar test email — if you can read this, Resend delivery works.</p><p style="font:13px Arial,sans-serif;color:#667">${new Date().toISOString()}</p>`;
   const now = nowOf(deps);
-  const id = createRow(db, { kind: 'test', since: now.toISOString(), until: now.toISOString(), count: 0, subject: 'olx·watch test email', html, status: 'pending', now });
+  const id = createRow(db, { kind: 'test', since: now.toISOString(), until: now.toISOString(), count: 0, subject: 'OLX Sonar test email', html, status: 'pending', now });
   const r = await attempt(db, id, deps);
   const row = db.prepare('SELECT error, resend_id FROM mail_log WHERE id=?').get(id) as any;
   return { result: r, error: row?.error as string | null, resend_id: row?.resend_id as string | null };

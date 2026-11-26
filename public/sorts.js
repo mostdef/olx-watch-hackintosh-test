@@ -1,8 +1,8 @@
 // One list of sort options for every list in the app (item tabs, Inbox list view, deck, Archive). The server whitelists the same keys.
 export const DEFAULT_SORT = 'new';
 export const SORTS = [
-  { key: 'new', label: 'Newest first', short: 'Newest ↓', hint: 'first seen by olx·watch' },
-  { key: 'old', label: 'Oldest first', short: 'Oldest ↑', hint: 'first seen by olx·watch' },
+  { key: 'new', label: 'Newest first', short: 'Newest ↓', hint: 'first seen by OLX Sonar' },
+  { key: 'old', label: 'Oldest first', short: 'Oldest ↑', hint: 'first seen by OLX Sonar' },
   { key: 'price_asc', label: 'Price: low to high', short: 'Price ↑', hint: 'offers without a price last' },
   { key: 'price_desc', label: 'Price: high to low', short: 'Price ↓', hint: 'offers without a price last' },
   { key: 'drop', label: 'Biggest price drop', short: 'Drop %', hint: '% since first seen' },

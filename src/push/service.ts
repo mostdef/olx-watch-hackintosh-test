@@ -113,7 +113,7 @@ export async function runPushDigestIfDue(db: DB, deps: PushDeps): Promise<'sent'
   const total = T.new_offers + T.price_changes + T.removed;
   if (!total || subscriptionCount(db) === 0) { logRow(db, { kind: 'digest', day: lp.date, since, until, count: 0, status: 'skipped', now }); return 'skipped'; }
   const body = [T.new_offers && `${T.new_offers} new`, T.price_changes && `${T.price_changes} price changes`, T.removed && `${T.removed} gone`].filter(Boolean).join(' · ') + ` · ${pendingCount(db)} to review`;
-  const r = await deliver(db, deps, { title: 'olx·watch daily digest', body, url: '/#/', count: pendingCount(db), tag: 'digest' });
+  const r = await deliver(db, deps, { title: 'OLX Sonar daily digest', body, url: '/#/', count: pendingCount(db), tag: 'digest' });
   logRow(db, { kind: 'digest', day: lp.date, since, until, count: total, status: r.sent ? 'sent' : 'failed', delivered: r.sent, now });
   return r.sent ? 'sent' : 'failed';
 }
@@ -121,7 +121,7 @@ export async function runPushDigestIfDue(db: DB, deps: PushDeps): Promise<'sent'
 export async function sendTestPush(db: DB, deps: PushDeps) {
   if (!deps.cfg.configured) return { ok: false, error: 'push is not configured', sent: 0 };
   const count = pendingCount(db);
-  const r = await deliver(db, deps, { title: 'olx·watch test', body: `Notifications work. ${count} offer${count === 1 ? '' : 's'} waiting for review.`, url: '/#/inbox', count, tag: 'test' });
+  const r = await deliver(db, deps, { title: 'OLX Sonar test', body: `Notifications work. ${count} offer${count === 1 ? '' : 's'} waiting for review.`, url: '/#/inbox', count, tag: 'test' });
   return { ok: r.sent > 0, sent: r.sent, pruned: r.pruned, failed: r.failed, error: r.sent ? null : 'no subscription accepted the message' };
 }
 

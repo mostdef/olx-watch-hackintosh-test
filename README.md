@@ -1,4 +1,6 @@
-# olx·watch
+# OLX Sonar
+
+> The product is called **OLX Sonar** (renamed from "olx-watch"). Technical names deliberately stay as before so the running setup keeps working: the repo and folders (`olx-watch*`), branches, the data folders, the launchd labels (`local.olx-watch…`), `OLX_WATCH_*` variables, the package name, the user-agent and the Tailscale address.
 
 Local OLX.PL price archiver and dashboard. Tracks searches for things you want to buy, archives every offer
 (with photos and full price history), and graphs prices — **only for offers you approved**.
@@ -55,7 +57,7 @@ The server binds 127.0.0.1 only. To reach it from your phone, expose it inside y
 3 filters (price range, condition, city + radius, must-contain / exclude terms with one-tap Polish chips per category, pages per scan) →
 4 live preview (one OLX page, nothing stored: total count, first 12 results, how many your filters drop and why, the exact OLX URL). **Save** creates the item and immediately queues its opening-snapshot scan; photos follow in the background.
 **Edit search** on an item page reuses the same form. The item page always shows the exact OLX search URL with an **Open on OLX** link.
-- Notes: *condition* is applied by olx-watch to offers that state it (OLX's state parameter differs per category and breaks result pages where unsupported, so it is not put in the scan URL); city/radius use OLX's `/<city>/` path and `search[dist]`.
+- Notes: *condition* is applied by OLX Sonar to offers that state it (OLX's state parameter differs per category and breaks result pages where unsupported, so it is not put in the scan URL); city/radius use OLX's `/<city>/` path and `search[dist]`.
 - Validation: name and search words required, duplicate names refused, min ≤ max price; a search with zero results warns but can be saved.
 - **Changing the scope never deletes history.** Stored offers that fail the new terms/price/condition are flagged *out of scope* immediately; offers a changed query/category/city no longer returns are flagged by the next complete scan (instead of being marked "gone"). Flagged offers keep their data and price history, show in an **Out of scope** tab, and are excluded from graphs, stats, digests and the inbox until you re-approve them (or the search returns them again). Offers that sell between an edit and the next scan may be labelled out-of-scope rather than gone.
 
@@ -68,7 +70,7 @@ The server binds 127.0.0.1 only. To reach it from your phone, expose it inside y
 - `npm run loadtest -- http://localhost:PORT 45` runs a phone-like load (use a *copy* of the data dir on another port, never the production instance).
 
 ## Install on the iPhone (PWA) + badge + push
-Open the tailnet URL in **Safari → Share → Add to Home Screen**, then open olx·watch from the new icon. In **Settings → Enable notifications** (must be a tap inside the installed app) and allow.
+Open the tailnet URL in **Safari → Share → Add to Home Screen**, then open OLX Sonar from the new icon. In **Settings → Enable notifications** (must be a tap inside the installed app) and allow.
 The icon badge = number of offers waiting for review (the Inbox number); it refreshes when the app opens/gets focus, after each approve/reject, and — with notifications on — when a push arrives while the app is closed.
 Push (Web Push, iOS 16.4+): `npm run push:keys` writes `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`/`VAPID_SUBJECT` to `.env` (never printed), restart; subscriptions live in SQLite and dead ones (404/410) are pruned. Alerts use the **same batching, mute and throttle rules as email** (one push per item per scan; opening-snapshot and rejected offers never notify); optional daily digest push with `PUSH_DIGEST=1`. Every push shows a notification (iOS requirement); tapping it opens the item's pending list.
 The service worker is optional: the app renders without it (`/sw.js?kill` or `SW_KILL=1` serves a worker that removes itself and its caches; `?nosw=1` on the page does the same locally). `/diag.html` is a connection test page (downloads 5 KB … 1 MB payloads with timings) for debugging a flaky phone path. `npm run pwa:check` verifies manifest/worker/offline/stall behaviour in headless Chrome.

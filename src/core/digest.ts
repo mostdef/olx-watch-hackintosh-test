@@ -82,10 +82,10 @@ export function renderDigestHtml(d: Digest, opts: { hideEmpty?: boolean; heading
       ${i.price_changes.length ? `<tr><td style="${th}">Price changes (${i.price_changes.length})</td></tr><tr><td><table width="100%" cellpadding="0" cellspacing="0" role="presentation">${i.price_changes.map(chRow).join('')}</table></td></tr>` : ''}
       ${i.removed.length ? `<tr><td style="${th}">Gone / sold (${i.removed.length})</td></tr><tr><td><table width="100%" cellpadding="0" cellspacing="0" role="presentation">${i.removed.map(offerRow).join('')}</table></td></tr>` : ''}`;
   }).join('');
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>olx·watch digest</title></head>
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OLX Sonar digest</title></head>
 <body style="margin:0;background:#f3f5f8"><table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#f3f5f8"><tr><td align="center" style="padding:20px 10px">
 <table width="600" cellpadding="0" cellspacing="0" role="presentation" style="max-width:600px;width:100%;background:#fff;border-radius:10px;padding:22px 24px">
-<tr><td style="font:bold 22px Arial,sans-serif;color:#111">olx·watch</td></tr>
+<tr><td style="font:bold 22px Arial,sans-serif;color:#111">OLX Sonar</td></tr>
 <tr><td style="font:13px Arial,sans-serif;color:#667;padding:4px 0 10px">${opts.heading ? esc(opts.heading) + ' · ' : ''}Since ${esc(d.since.replace('T', ' ').slice(0, 16))} UTC · <b>${T.new_offers}</b> new · <b>${T.price_changes}</b> price changes · <b>${T.removed}</b> gone · <a href="${esc(d.base_url + '/#/inbox')}" style="${link}"><b>${T.pending_review}</b> pending review</a></td></tr>
 ${sections || '<tr><td style="font:14px Arial,sans-serif;color:#667;padding:20px 0">Nothing new.</td></tr>'}
 <tr><td style="font:11px Arial,sans-serif;color:#99a;padding-top:18px;border-top:1px solid #dde">Generated ${esc(d.generated_at)} · <a href="${esc(d.base_url)}" style="${link}">open dashboard</a>. Luxury watches: verify authenticity before buying.</td></tr>

@@ -1,6 +1,6 @@
 {
-  "name": "olx·watch",
-  "short_name": "olx·watch",
+  "name": "OLX Sonar",
+  "short_name": "OLX Sonar",
   "description": "Private OLX.PL price archiver and review inbox",
   "id": "/",
   "start_url": "/",

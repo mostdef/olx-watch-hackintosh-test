@@ -1,4 +1,4 @@
-/* olx·watch service worker. __VERSION__ is replaced by the server with a hash of ALL shipped UI files, so HTML, JS and CSS always
+/* OLX Sonar service worker. __VERSION__ is replaced by the server with a hash of ALL shipped UI files, so HTML, JS and CSS always
    come from ONE consistent snapshot: the shell is precached atomically per version and served cache-first (instant), a new
    version installs in the background and the page reloads onto it once. Stale-forever and mixed-version bugs are impossible by construction. */
 const VERSION = '__VERSION__';
@@ -65,11 +65,11 @@ self.addEventListener('fetch', (e) => {
 /* ---- Web Push: iOS requires a visible notification for every push ---- */
 self.addEventListener('push', (e) => {
   let d = {};
-  try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'olx·watch', body: e.data ? e.data.text() : '' }; }
+  try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'OLX Sonar', body: e.data ? e.data.text() : '' }; }
   e.waitUntil((async () => {
     const n = Number.isFinite(d.count) ? d.count : null;
     try { if (n != null) { if (n > 0 && self.navigator.setAppBadge) await self.navigator.setAppBadge(n); else if (self.navigator.clearAppBadge) await self.navigator.clearAppBadge(); } } catch {}
-    await self.registration.showNotification(d.title || 'olx·watch', { body: d.body || '', tag: d.tag || 'olxw', renotify: !!d.tag, icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', data: { url: d.url || '/#/inbox' } });
+    await self.registration.showNotification(d.title || 'OLX Sonar', { body: d.body || '', tag: d.tag || 'olxw', renotify: !!d.tag, icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', data: { url: d.url || '/#/inbox' } });
   })());
 });
 self.addEventListener('notificationclick', (e) => {

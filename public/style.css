@@ -333,3 +333,7 @@ button.tag.moved:active { background: rgba(167,139,250,.25); }
 .sc-inline .sc-count:focus-visible { outline: 2px solid var(--cyan); }
 .sc-inline .sc-count:empty::after { content: "tap ⤢ for full screen"; }
 .sc-inline .sc-count:not(:empty)::after { content: " · tap for full screen"; }
+
+/* the whole Dashboard tile is the tap target */
+.sortable:not(.ord-edit) .ord-card { cursor: pointer; -webkit-tap-highlight-color: rgba(94,224,255,.14); }
+.sortable:not(.ord-edit) .ord-card:active:not(.ord-lift) { border-color: rgba(94,224,255,.45); }

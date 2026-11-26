@@ -406,6 +406,13 @@ async function viewDashboard() {
     sortable = makeSortable($('#cards'), { onReorder: (ids) => { queue.enqueue({ kind: 'order', ids }); o.order_custom = true; $('#ord-reset').hidden = false; }, topInset: () => Math.max(0, document.querySelector('header.top')?.getBoundingClientRect().bottom ?? 60), bottomInset: () => document.querySelector('.tabbar')?.offsetHeight ?? 70 });
     sortable.setEdit(ordEdit);
     const cardsEl = $('#cards');
+    // THE WHOLE TILE opens its item (it looks tappable; for a long time only the title text was). Its own links/buttons keep their behaviour,
+    // Edit order mode never navigates, and the click after a real drag is swallowed by the sortable before it gets here.
+    cardsEl.addEventListener('click', (e) => {
+      if (e.defaultPrevented || cardsEl.classList.contains('ord-edit') || e.target.closest('a, button, input, select, label')) return;
+      const tile = e.target.closest('.ord-card[data-id]'); if (!tile || String(getSelection?.() ?? '')) return;
+      dashVisit.set(+tile.dataset.id); location.hash = `#/item/${tile.dataset.id}`;   // same entry point as the title: price high to low unless a sort is stored
+    });
     cardsEl.addEventListener('click', (e) => { const tl = e.target.closest('a[href^="#/item/"]'); if (tl && !e.defaultPrevented && !cardsEl.classList.contains('ord-edit')) dashVisit.set(+tl.getAttribute('href').split('/')[2]); const b = e.target.closest('.ord-up, .ord-dn'); if (!b) return; const c = b.closest('[data-id]'); sortable.move(+c.dataset.id, b.classList.contains('ord-up') ? -1 : 1); b.focus?.(); });
     cardsEl.addEventListener('keydown', (e) => { const h = e.target.closest('.ord-h'); if (!h || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return; e.preventDefault(); sortable.move(+h.closest('[data-id]').dataset.id, e.key === 'ArrowUp' ? -1 : 1); h.focus(); });
     $('#ord-edit').onclick = () => { ordEdit = !ordEdit; sortable.setEdit(ordEdit); $('#ord-edit').textContent = ordEdit ? 'Done' : 'Edit order'; $('#ord-edit').setAttribute('aria-pressed', String(ordEdit)); };

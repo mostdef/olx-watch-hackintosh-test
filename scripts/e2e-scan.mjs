@@ -51,6 +51,17 @@ try {
     await waitFor(`document.querySelector('.sc-inline .sc-state').textContent === 'finished'`, 20000); await tap('.sc-inline [data-dismiss]'); await sleep(200); const hidden = await ev(`document.querySelector('.sc-inline').hidden`);
     return a.shown && a.state === 'finished' && /Done — 8 items scanned/.test(last) && came && hidden ? `summary stays ("${last.slice(11)}"); the next scan replaced it by itself; X hides it` : `FAIL shown=${a.shown} state=${a.state} last=${last} came=${came} hidden=${hidden}`; });
 
+  await step('Dashboard tiles stay tappable right after a scan finishes (summary visible) and right after dismissing it', async () => {
+    const out = [];
+    for (const when of ['summary visible', 'just dismissed']) {
+      await goto('#/'); await tap('#runall'); await waitFor(`!document.querySelector('.sc-inline').hidden`, 5000); const done = await waitFor(`document.querySelector('.sc-inline .sc-state').textContent === 'finished'`, 45000); await sleep(1200);
+      if (when === 'just dismissed') { await tap('.sc-inline [data-dismiss]'); await sleep(200); }
+      const vis = await ev(`!document.querySelector('.sc-inline').hidden`), id = await ev(`+document.querySelector('#cards [data-id]').dataset.id`);
+      await tap(`#cards [data-id="${id}"] .big, #cards [data-id="${id}"] .muted`); await sleep(900); const hash = await ev('location.hash');
+      out.push(done && vis === (when === 'summary visible') && hash.startsWith(`#/item/${id}`) ? `${when}: opens` : `FAIL ${when}: done=${done} panel=${vis} hash=${hash}`);
+    }
+    return out.some((x) => x.startsWith('FAIL')) ? 'FAIL ' + out.join(' | ') : out.join(', '); });
+
   await step('Full-screen panel: lines stream in while the scan runs', async () => {
     await goto('#/'); await tap('#runall'); await waitFor(`!document.querySelector('.sc-inline').hidden`, 5000); await tap('.sc-inline [data-expand]'); const opened = await waitFor(`!!document.querySelector('#scanpanel')`, 4000); const first = await waitFor(`document.querySelectorAll('#scanpanel .sc-line').length >= 3`, 8000);
     const a = (await lines()).length; await sleep(1800); const b = (await lines()).length, l = await lines(), st = await ev(`document.querySelector('#scanpanel .sc-state').textContent`), s = await status(); sid = s.session;

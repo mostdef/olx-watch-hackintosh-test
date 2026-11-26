@@ -478,6 +478,31 @@ await step('Sheet: reduced motion closes at once without animation; sort sheet a
   await goto(`#/item/${B.id}/approved`); await sleep(1500); await tap('#sort-b'); await sleep(600); const sortGrab = await ev(`!!document.querySelector('#sheet .sheet-grab')`); const g2 = await box('#sheet .sheet-grab'); await drag(g2.x, g2.y, 300); await sleep(600); const sortGone = !(await open());
   await goto(`#/item/${B.id}/approved`); await sleep(1500); await ev('window.scrollTo(0, 700); 1'); await sleep(900); await tap('#ctx-b'); await sleep(900); const jumpGrab = await ev(`!!document.querySelector('#sheet .sheet-grab')`); await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`);
   return instant && sortGrab && sortGone && jumpGrab ? 'reduced motion: gone within 40 ms; sort sheet drags away; jump menu has the handle' : `FAIL instant=${instant} sortGrab=${sortGrab} sortGone=${sortGone} jumpGrab=${jumpGrab}`; });
+
+// ---- the WHOLE tile is the tap target (owner: "tapping on tile does not work"), with the embedded scan log present but idle ----
+await step('Dashboard tile: a tap anywhere on it opens the item (title, price, chart, footer, empty area), with the idle scan log mounted and nothing re-rendering', async () => {
+  await send('Emulation.setEmulatedMedia', { features: [] }); await goto('#/'); await sleep(1500);
+  const panel = await ev(`(()=>{const e=document.querySelector('.sc-inline'); return e ? {hidden: e.hidden, h: e.getBoundingClientRect().height, display: getComputedStyle(e).display} : null})()`);
+  const X = (await api('/overview?range=30d')).items[0];
+  await ev(`window.__mut = 0; new MutationObserver((m)=>{window.__mut += m.length}).observe(document.getElementById('cards'), {childList: true}); 1`); await sleep(11000); const rerenders = await ev('window.__mut');
+  const spots = [['title', 'a.t'], ['median', '.big'], ['chart', `#c${X.id}`], ['footer', ':scope > div:last-child'], ['delta', '.delta'], ['empty corner', null]], out = [];
+  for (const [name, sel] of spots) {
+    await goto('#/'); await sleep(900);
+    const pt = await ev(`(()=>{const c=document.querySelector('#cards [data-id="${X.id}"]'); const e=${sel ? `c.querySelector(${JSON.stringify(sel)})` : 'c'}; if(!e) return null; c.scrollIntoView({block:'center'}); const r=e.getBoundingClientRect(); return ${sel ? '{x:r.left+Math.min(r.width/2,r.width-2),y:r.top+r.height/2}' : '{x:r.right-6,y:r.bottom-4}'}})()`);
+    if (!pt) { out.push(`${name}:absent`); continue; }
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [pt] }); await sleep(name === 'median' ? 450 : 60); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(900);
+    const hash = await ev('location.hash'); out.push(`${name}:${hash.startsWith(`#/item/${X.id}`) ? 'opens' : 'FAIL ' + hash}`);
+  }
+  const bad = out.filter((x) => /FAIL/.test(x));
+  return panel && panel.hidden && panel.display === 'none' && panel.h === 0 && rerenders === 0 && !bad.length ? `${out.join(' ')}; hidden log takes no space; tiles not re-rendered in 11 s` : `FAIL ${out.join(' ')} panel=${JSON.stringify(panel)} rerenders=${rerenders}`; });
+await step('Dashboard tile: after the app goes to the background and returns, a tap still opens; scrolling over a tile and Edit order mode do not navigate', async () => {
+  const X = (await api('/overview?range=30d')).items[0]; await goto('#/'); await sleep(1200);
+  await ev(`(()=>{const set=(v)=>Object.defineProperty(document,'hidden',{configurable:true,get:()=>v}); set(true); document.dispatchEvent(new Event('visibilitychange')); set(false); document.dispatchEvent(new Event('visibilitychange')); return 1})()`); await sleep(500);
+  const mid = async () => centerOf(`#cards [data-id="${X.id}"] .big`);
+  let c = await mid(); await swipe(c.x, c.y, c.x, c.y - 150, 160, 8); await sleep(600); const afterScroll = await ev('location.hash');
+  await goto('#/'); await sleep(1000); await ev(`document.getElementById('ord-edit').click(); 1`); c = await mid(); await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [c] }); await sleep(60); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(600); const inEdit = await ev('location.hash'); await ev(`document.getElementById('ord-edit').click(); 1`);
+  await goto('#/'); await sleep(1000); await ev(`(()=>{const set=(v)=>Object.defineProperty(document,'hidden',{configurable:true,get:()=>v}); set(true); document.dispatchEvent(new Event('visibilitychange')); set(false); document.dispatchEvent(new Event('visibilitychange')); return 1})()`); c = await mid(); await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [c] }); await sleep(60); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(900); const resumed = await ev('location.hash');
+  return /^#?\/?$/.test(afterScroll) && /^#\/?$/.test(inEdit) && resumed === `#/item/${X.id}` ? 'resume then tap opens; a scroll starting on a tile and a tap in Edit order mode stay on the Dashboard' : `FAIL afterScroll=${afterScroll} inEdit=${inEdit} resumed=${resumed}`; });
 await step('No control is pushed off-screen (horizontal clipping) on any page', async () => {
   const bad = [];
   for (const h of ['#/', '#/inbox', `#/item/${A.id}/pending`, `#/item/${A.id}/approved`, `#/offer/${(await api(`/items/${B.id}/offers?view=pending`))[0]?.id ?? ''}`, '#/settings', '#/new']) {

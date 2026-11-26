@@ -129,6 +129,23 @@ Turn it on in the item's edit form or with the switch on the item page. New offe
 - Auto-approved offers are marked, listed in the item's "Auto-approved" tab and under the Inbox categories (never counted as pending), still reported in push/email alerts and the digest, and every decision is in the item's Decision log (CSV export).
 - The rule reads titles and structured fields only: it cannot see problems written only in the description or visible only in photos. `scripts/autopilot-audit.mjs` (run on a copy of the data) shows how many of your past rejects it would have approved.
 
+## "Can't reach your Mac": connectivity monitor and "what happened at HH:MM"
+
+`scripts/monitor.mjs` runs as its own launchd agent (`local.olx-watch.monitor`) and writes one line every 10 s: `/healthz` on localhost, the server through the tailnet URL (DNS/TCP/TLS timings, new connection each time), what Tailscale says about the phone (direct/relay, handshake age, bytes, online), a `tailscale ping` of the phone while it is in use (at most every 30 s), the Mac's power state and wake events, load and top process, the app's RSS and event-loop lag, and how long ago the phone's last request arrived. It opens no port and changes nothing. Lines with warnings start with `!!` (`FLAGS=`); changes of the warnings are also collected in `events.log`. Files: `~/olx-watch-data/monitor/` (one per day, 3 days kept, size-capped).
+
+```sh
+cd ~/olx-watch-release
+node scripts/whathappened.mjs 11:52                      # today, ±5 min: summary + samples + phone requests + server/watchdog logs + sleep/wake
+node scripts/whathappened.mjs 11:52 --window 15          # wider
+node scripts/whathappened.mjs 11:52 --date yesterday     # or --date 2026-11-25
+node scripts/whathappened.mjs 11:52 --flags-only         # only the warnings
+grep '^!!' ~/olx-watch-data/monitor/events.log | tail    # recent warning changes
+tail -f ~/olx-watch-data/monitor/monitor-$(date +%F).log # live
+scripts/monitor-setup.sh status | restart | install | uninstall
+```
+
+Limits: the tailnet probe runs on the Mac, so it tests MagicDNS + `tailscale serve` + the app, not the radio path to the phone (use the phone fields, ping and "last request" for that). While the Mac sleeps nothing runs; that shows up as `GAP`/`WOKE_FROM_SLEEP` afterwards. The probe requests `/api/timing` (a 404) on purpose: the app does not add that path to its bounded phone request log.
+
 ## Photos & phone performance
 Lists never load full-size photos: every stored photo gets a ~480 px JPEG thumbnail (`data/thumbs/`, created when the photo is stored, backfilled at startup, or on first request via `/thumbs/<offer>/<n>.jpg`);
 cards use lazy-loaded, explicitly sized `<img>` tags; only the offer page gallery loads originals (current photo + the next one). Photos and thumbnails are served `immutable`.

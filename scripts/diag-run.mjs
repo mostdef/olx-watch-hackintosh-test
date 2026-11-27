@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { makeDevData } from './lib/devdata.mjs';
 import { slowProxy } from './slowproxy.mjs';
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? Number(process.argv[i + 1]) : d; };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const dev = makeDevData('olxw-diag-'); const PORT = 4850;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const dev = makeDevData(); const PORT = 4850;
 const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DATA: dev.dir, OLX_WATCH_DB: dev.db, OLX_WATCH_SCHEDULE: 'off', OLX_WATCH_NO_ARCHIVE_WORKER: '1', OLX_WATCH_BACKUPS: `${dev.dir}/backups`, OLX_WATCH_EXPORTS: `${dev.dir}/exports` } });
 for (let i = 0; i < 60; i++) { try { if ((await fetch(`http://localhost:${PORT}/healthz`)).ok) break; } catch {} await sleep(200); }
 const rtt = arg('--rtt', 0), mbit = arg('--mbit', 0); const proxy = rtt ? slowProxy(4851, PORT, { rttMs: rtt, downBps: (mbit || 3) * 1e6 / 8 }) : null; const base = `http://localhost:${proxy ? 4851 : PORT}`;

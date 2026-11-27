@@ -6,6 +6,9 @@ DEV="$(cd "$(dirname "$0")/.." && pwd)"; REL="${OLX_WATCH_RELEASE:-$HOME/olx-wat
 cd "$DEV"
 [ -z "$(git status --porcelain)" ] || { echo "✗ dev tree has uncommitted changes — commit first (the release only ships commits)"; exit 1; }
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+trap 'node "$DEV/scripts/check-temp.mjs" || true' EXIT   # leftover test copies are reported (never deleted), whether the release passed or not
+# A server left over on a gate port would be tested instead of this build.
+for p in 4815 4816 4817 4819 4823 4824 4831 4832 4833 4875; do if lsof -nP -iTCP:$p -sTCP:LISTEN >/dev/null 2>&1; then echo "✗ port $p is already in use (a test server left running, or another run) — nothing released"; exit 1; fi; done
 echo "▸ typecheck + tests on $BRANCH @ $(git rev-parse --short HEAD)"; npm run -s typecheck; npm test --silent >/dev/null || { echo "✗ tests failed — nothing released"; exit 1; }
 echo "▸ e2e (real taps, iPhone UA, service worker) on a copy of the DB"; node scripts/e2e-reject.mjs >/tmp/olxw-e2e.log 2>&1 || { tail -15 /tmp/olxw-e2e.log; echo "✗ e2e failed — nothing released"; exit 1; }
 echo "▸ e2e stalls (every view × hang / HTTP 500 / offline → error state + Retry, never an endless skeleton)"; node scripts/e2e-stall.mjs >/tmp/olxw-stall.log 2>&1 || { tail -30 /tmp/olxw-stall.log; echo "✗ stall e2e failed — nothing released"; exit 1; }

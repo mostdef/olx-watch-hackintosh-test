@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { makeDevData } from './lib/devdata.mjs';
 const srcDir = '.', outDir = process.argv[2] ?? 'docs/screenshots';
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const dev = makeDevData('olxw-axis-'); const PORT = 4863, BASE = `http://localhost:${PORT}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const dev = makeDevData(); const PORT = 4863, BASE = `http://localhost:${PORT}`;
 // production may have no pending offers: re-open some rejected ones in the THROW-AWAY copy only
 import { execFileSync } from 'node:child_process';
 for (const [it, n] of [[5, 30], [4, 12]]) execFileSync('sqlite3', [dev.db, `UPDATE offer_items SET status='pending', decided_at=NULL WHERE rowid IN (SELECT rowid FROM offer_items WHERE status='rejected' AND removed_at IS NULL AND out_of_scope=0 AND item_id=${it} ORDER BY rowid DESC LIMIT ${n})`]);

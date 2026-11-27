@@ -3,7 +3,9 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { stallProxy } from './stallproxy.mjs';
+import { scratchDir } from './lib/tmprun.mjs';
 // Starts its own throw-away server (demo DB, port 4811) so it can really take the server down for the offline checks.
+const PROFILES = scratchDir('pwa').dir;
 const PORT = 4811, BASE = `http://localhost:${PORT}`, SHOTS = process.argv[2];
 const startServer = () => spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DB: 'data/demo.db', OLX_WATCH_SCHEDULE: 'off', OLX_WATCH_NO_ARCHIVE_WORKER: '1', BASE_URL: BASE } });
 let server = startServer();
@@ -16,7 +18,7 @@ const check = (name, ok, info = '') => { results.push([ok ? 'PASS' : 'FAIL', nam
 
 async function launch(tag) {
   const port = 9600 + Math.floor(Math.random() * 300);
-  const proc = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=/private/tmp/claude-501/pwa-${tag}-${Date.now()}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+  const proc = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${PROFILES}/${tag}-${Date.now()}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
   let ws, id = 0; const pend = new Map(); const events = [];
   for (let i = 0; i < 40; i++) { try { const t = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); ws = new WebSocket(t.find((x) => x.type === 'page').webSocketDebuggerUrl); break; } catch { await sleep(300); } }
   await new Promise((r) => (ws.onopen = r));

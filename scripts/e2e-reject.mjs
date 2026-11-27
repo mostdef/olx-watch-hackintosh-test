@@ -7,7 +7,7 @@ import { copyFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const PORT = 4817, BASE = `http://localhost:${PORT}`, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const dev = makeDevData('olxw-e2e-'); const tmp = dev.dir;
+const dev = makeDevData(); const tmp = dev.dir;
 seedBackupMirror(tmp, `${tmp}/backups`);
 // the make/model options of Land Rover (OLX data captured from a live page): no OLX request during the gates
 { const { mkdirSync, copyFileSync } = await import('node:fs'); mkdirSync(`${tmp}/attrs`, { recursive: true }); copyFileSync('test/fixtures/attrs_1219.json', `${tmp}/attrs/1219.json`); }

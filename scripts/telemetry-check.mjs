@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { makeDevData } from './lib/devdata.mjs';
 const PORT = 4823, BASE = `http://localhost:${PORT}`, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const dev = makeDevData('olxw-tele-'); const tmp = dev.dir;
+const dev = makeDevData(); const tmp = dev.dir;
 // the copy of production carries the owner's REAL phone beacons: they would be picked up as "the most recent open". Start from empty telemetry.
 { const { execFileSync } = await import('node:child_process'); execFileSync('sqlite3', [dev.db, 'DELETE FROM client_timing; DELETE FROM request_timing;']); }
 const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DATA: tmp, OLX_WATCH_DB: dev.db, OLX_WATCH_SCHEDULE: 'off', OLX_WATCH_NO_ARCHIVE_WORKER: '1', OLX_WATCH_NO_DIAG_LISTENER: '1', OLX_WATCH_NO_TAILSCALE: '1', BASE_URL: BASE, OLX_WATCH_BACKUPS: `${tmp}/backups`, OLX_WATCH_EXPORTS: `${tmp}/exports` } });

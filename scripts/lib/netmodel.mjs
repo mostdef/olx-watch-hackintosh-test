@@ -11,13 +11,12 @@
 //   idleStallMs         [min,max]: the first packet after that waits this long (wake-up: handshake, path discovery)
 //   relayMs/relayRttMs  for a while after waking the path runs through the relay with a higher round trip
 //   connectRtts         extra round trips charged to the first bytes of every new TCP connection (SYN/SYN-ACK)
+import { scratchDir } from './tmprun.mjs';
 import net from 'node:net';
 import http from 'node:http';
 import http2 from 'node:http2';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 
 export const PROFILES = {
   // direct path, phone on mobile data, tunnel already awake
@@ -73,9 +72,9 @@ export function tunnelModel(listen, targetPort, opts = {}) {
 
 let certCache = null;
 export function selfSigned() {
-  if (certCache) return certCache; const d = mkdtempSync(join(tmpdir(), 'olxw-cert-'));
+  if (certCache) return certCache; const tmp = scratchDir('cert', { killChildren: false }), d = tmp.dir;
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${d}/k.pem`, '-out', `${d}/c.pem`, '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdio: 'ignore' });
-  return (certCache = { key: readFileSync(`${d}/k.pem`), cert: readFileSync(`${d}/c.pem`) });
+  certCache = { key: readFileSync(`${d}/k.pem`), cert: readFileSync(`${d}/c.pem`) }; tmp.remove(); return certCache;
 }
 /** TLS + HTTP/2 (HTTP/1.1 fallback) in front of the app, forwarding with X-Forwarded-For: the role `tailscale serve` plays in production. */
 export function h2Front(listen, targetPort, { clientIp = '100.96.207.87' } = {}) {

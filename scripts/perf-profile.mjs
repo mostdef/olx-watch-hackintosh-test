@@ -8,7 +8,7 @@ const NETS = { '4g': { latency: 170, down: 9e6 / 8, up: 4e6 / 8 }, '3g': { laten
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 import { slowProxy } from './slowproxy.mjs';
 import { copyFileSync, mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
-const dev = makeDevData('olxw-perf-'); const tmp = dev.dir;
+const dev = makeDevData(); const tmp = dev.dir;
 // production may have no pending offers left (the owner cleared the inbox); the profile needs cards to render: re-open some rejected ones in the THROW-AWAY copy only
 import { execFileSync } from 'node:child_process';
 for (const [it, n] of [[5, 30], [4, 12]]) execFileSync('sqlite3', [dev.db, `UPDATE offer_items SET status='pending', decided_at=NULL WHERE rowid IN (SELECT rowid FROM offer_items WHERE status='rejected' AND removed_at IS NULL AND out_of_scope=0 AND item_id=${it} ORDER BY rowid DESC LIMIT ${n})`]);

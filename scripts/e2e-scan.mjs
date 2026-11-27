@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { makeDevData } from './lib/devdata.mjs';
 const SHOTS = process.argv[2] ?? process.env.OLX_WATCH_SHOTS ?? `${(await import('node:os')).tmpdir()}/olxw-shots-gate`, PORT = 4875, BASE = `http://localhost:${PORT}`, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const dev = makeDevData('olxw-scan-');
+const dev = makeDevData();
 // only test items are enabled; one search "fails" with 504, one is capped at 1 page (partial)
 const names = ['Alpha XR', 'Bravo XR', 'Broken search', 'Capped search', 'Delta XR', 'Echo XR', 'Foxtrot XR', 'Golf XR'];
 execFileSync('sqlite3', [dev.db, `UPDATE items SET enabled=0, autopilot=0; ${names.map((n, i) => `INSERT INTO items (name, query, require_terms, max_pages, enabled, created_at) VALUES ('${n}', '${n === 'Broken search' ? 'fail' : 'xr600r'}', 'zzz-nothing-matches', ${n === 'Capped search' ? 1 : 4}, 1, '2026-01-01T00:00:0${i}Z');`).join(' ')}`]);

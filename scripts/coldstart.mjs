@@ -9,7 +9,7 @@ import { phonePath, PROFILES } from './lib/netmodel.mjs';
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const CHECK = process.argv.includes('--check'), RUNS = Number(arg('--runs', 3)), PROFILE = arg('--profile', 'mobile-idle'), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const over = {}; if (arg('--stall')) over.idleStallMs = arg('--stall').split(',').map(Number); if (arg('--rtt')) over.rttMs = Number(arg('--rtt')); if (arg('--loss')) over.lossPct = Number(arg('--loss')); if (arg('--relay')) over.relayMs = Number(arg('--relay'));
-const PORT = 4831, dev = makeDevData('olxw-cold-'), tmp = dev.dir;
+const PORT = 4831, dev = makeDevData(), tmp = dev.dir;
 // production may have no pending offers (inbox cleared); the approve check needs cards: re-open some rejected ones in the THROW-AWAY copy only
 { const { execFileSync } = await import('node:child_process'); for (const [it, n] of [[5, 30], [4, 12]]) execFileSync('sqlite3', [dev.db, `UPDATE offer_items SET status='pending', decided_at=NULL WHERE rowid IN (SELECT rowid FROM offer_items WHERE status='rejected' AND removed_at IS NULL AND out_of_scope=0 AND item_id=${it} ORDER BY rowid DESC LIMIT ${n})`]); }
 const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'src/server.ts'], { stdio: 'ignore', env: { ...process.env, PORT: String(PORT), OLX_WATCH_DATA: tmp, OLX_WATCH_DB: dev.db, OLX_WATCH_SCHEDULE: 'off', OLX_WATCH_NO_ARCHIVE_WORKER: '1', OLX_WATCH_NO_DIAG_LISTENER: '1', OLX_WATCH_NO_TAILSCALE: '1', BASE_URL: `http://localhost:${PORT}`, OLX_WATCH_BACKUPS: `${tmp}/backups`, OLX_WATCH_EXPORTS: `${tmp}/exports` } });

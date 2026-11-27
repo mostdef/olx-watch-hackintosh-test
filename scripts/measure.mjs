@@ -1,12 +1,13 @@
 // Loads UI pages in headless Chrome with iPhone emulation and reports DOM size + image weight.
 // Usage: node scripts/measure.mjs [baseUrl] [--check]    (needs Google Chrome; --check exits 1 over budget)
 import { spawn } from 'node:child_process';
+import { scratchDir } from './lib/tmprun.mjs';
 const BASE = process.argv[2]?.startsWith('http') ? process.argv[2] : 'http://localhost:4747';
 const CHECK = process.argv.includes('--check');
 const BUDGET = { nodes: 4000, imgBytesMB: 6, decodedMB: 120, imgs: 80 }; // per list page
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const port = 9400 + Math.floor(Math.random() * 400);
-const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=/tmp/olxw-measure-${port}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${scratchDir('measure').dir}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
 let ws, id = 0; const pending = new Map(); const events = [];
 for (let i = 0; i < 40; i++) { try { const t = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); ws = new WebSocket(t.find((x) => x.type === 'page').webSocketDebuggerUrl); break; } catch { await sleep(300); } }
 await new Promise((r) => (ws.onopen = r));

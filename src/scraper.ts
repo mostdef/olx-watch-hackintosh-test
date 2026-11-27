@@ -35,7 +35,9 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
   running.add(itemId);
   const release = holdScan(), name = item.name;
   emit('item', `${name} — scanning…`, 'info', itemId);
-  const known = db.prepare('SELECT 1 FROM offer_items WHERE item_id=? AND offer_id=?');
+  // for the progress lines only: "new" as the final count means it, i.e. passes the item's filters, not linked to the item, not moved away from it
+  const known = db.prepare('SELECT 1 FROM offer_items WHERE item_id=? AND offer_id=? UNION ALL SELECT 1 FROM offer_blocks WHERE item_id=? AND offer_id=?');
+  const passes = (o: ParsedOffer) => !scopeReason({ require: item.require_terms, exclude: item.exclude_terms, condition: item.condition, price_min: item.price_min, price_max: item.price_max, year_min: item.year_min, year_max: item.year_max, year_unknown_ok: item.year_unknown_ok, ...scopeAttrCtx(item) }, o);
   const startedAt = nowIso();
   const runId = Number(db.prepare('INSERT INTO scrape_runs (item_id, started_at) VALUES (?,?)').run(itemId, startedAt).lastInsertRowid);
   const sum: RunSummary = { itemId, status: 'ok', pages: 0, found: 0, newOffers: 0, priceChanges: 0, removed: 0, message: null };
@@ -54,9 +56,9 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
         sum.pages++;
         totalPages = page.totalPages;
         for (const o of page.offers) collected.set(o.id, o);
-        // running counts: what OLX returned so far, and how much of it this item has never seen (before the item's own filters)
-        const fresh = [...collected.keys()].reduce((n, id) => n + (known.get(itemId, id) ? 0 : 1), 0);
-        emit('page', `${name} — page ${sum.pages}/${Math.max(1, Math.min(item.max_pages, totalPages || 1))}${cached ? ' (cached)' : ''} — ${collected.size} found, ${fresh} not seen before`, 'info', itemId);
+        // running counts: everything OLX returned so far, what of it passes the item's filters, and how much of that is new
+        const match = [...collected.values()].filter(passes), fresh = match.filter((o) => !known.get(itemId, o.id, itemId, o.id)).length;
+        emit('page', `${name} — page ${sum.pages}/${Math.max(1, Math.min(item.max_pages, totalPages || 1))}${cached ? ' (cached)' : ''} — ${collected.size} found, ${match.length} match your filters, ${fresh} new`, 'info', itemId);
         if (!page.offers.length) break;
       }
       if (totalPages > item.max_pages) {
@@ -71,7 +73,7 @@ export async function scrapeItem(db: DB, client: OlxClient, itemId: number, opts
       sum.message = `Stopped after ${sum.pages} page(s): ${(e as Error).message}`;
       emit('note', `${name} — page ${sum.pages + 1} failed: ${(e as Error).message}`, 'error', itemId);
     }
-    const offers = [...collected.values()].filter((o) => !scopeReason({ require: item.require_terms, exclude: item.exclude_terms, condition: item.condition, price_min: item.price_min, price_max: item.price_max, year_min: item.year_min, year_max: item.year_max, year_unknown_ok: item.year_unknown_ok, ...scopeAttrCtx(item) }, o));
+    const offers = [...collected.values()].filter(passes);
     sum.found = offers.length;
     const at = startedAt; // one timestamp per pass so removal detection is exact
     await yieldLoop();

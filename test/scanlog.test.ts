@@ -33,7 +33,7 @@ test('scan all: start, item, page N of M with running counts, done, partial, fai
   assert.equal(scanActive(), false); assert.deepEqual(s.events.map((e) => e.seq), s.events.map((_, i) => i + 1));
   assert.match(t[0], /^start\/info: Scanning 4 items/);
   assert.equal(t[1], 'item/info: Alpha — scanning…');
-  assert.match(t[2], /^page\/info: Alpha — page 1\/\d — \d+ found, \d+ not seen before$/); assert.match(t[3], /^page\/info: Alpha — page 2\/\d+ — /);
+  assert.match(t[2], /^page\/info: Alpha — page 1\/\d — \d+ found, \d+ match your filters, \d+ new$/); assert.match(t[3], /^page\/info: Alpha — page 2\/\d+ — /);
   const doneA = t.find((x) => x.startsWith('item_done') && x.includes('Alpha'))!; assert.match(doneA, /^item_done\/(ok|warn): Alpha — done \((ok|partial)\) — \d+ offers, \d+ new, 0 price changes/);
   assert.ok(t.indexOf(doneA) > 3 && t.indexOf(doneA) < t.findIndex((x) => x.startsWith('item/info: Many')), 'an item finishes before the next one starts');
   assert.ok(t.some((x) => /^item_done\/warn: Many — done \(partial\) — .*Fetched 1 of \d+ result pages \(max_pages cap\) — removal detection skipped/.test(x)), 'partial says so, in the same words as today');
@@ -108,4 +108,25 @@ test('wait mode (the embedded Dashboard log): holds quietly until a scan starts,
   assert.deepEqual(after.filter((e) => e.event === 'line').map((e) => e.data.type), ['summary'], 'the summary missed during a drop is delivered');
   const quiet = await read(scanStream({ wait: true, session: sid, after: 2, heartbeatMs: 15 }), (e) => e.event === 'ping'); assert.deepEqual(quiet.map((e) => e.event), ['idle', 'ping']);
   clearInterval(alive);
+});
+
+test('page line counts and the final line agree: offers the item filters out are never reported as new', async () => {
+  const db = setup([[141, 'Filtered', 'xr600r', 4]]);
+  db.prepare("UPDATE items SET require_terms='xr600 | 600 xr' WHERE id=141").run();
+  const scan = async () => {
+    resetScanLog(); await scrapeItem(db, fakeClient(), 141, { photos: false });
+    const page = texts().filter((x) => x.startsWith('page/')).at(-1)!, done = texts().find((x) => x.startsWith('item_done/'))!;
+    const p = /(\d+) found, (\d+) match your filters, (\d+) new$/.exec(page); assert.ok(p, page);
+    const d = /— (\d+) offers, (\d+) new,/.exec(done)!;
+    return { found: +p[1], match: +p[2], fresh: +p[3], offers: +d[1], new: +d[2] };
+  };
+  const first = await scan();
+  assert.ok(first.match > 0 && first.match < first.found, 'the filter drops some results, as on the real item');
+  assert.deepEqual([first.match, first.fresh], [first.offers, first.new]); assert.equal(first.fresh, first.match, 'first scan: everything matching is new');
+  const again = await scan();
+  assert.deepEqual([again.match, again.fresh, again.new], [again.offers, 0, 0], 'unchanged rescan: nothing new, on the page line and the final line');
+  // one offer forgotten and one moved away to another list: exactly the forgotten one counts as new again
+  const [a, b] = (db.prepare('SELECT offer_id FROM offer_items WHERE item_id=141 ORDER BY offer_id LIMIT 2').all() as { offer_id: string }[]).map((r) => r.offer_id);
+  db.prepare('DELETE FROM offer_items WHERE item_id=141 AND offer_id IN (?,?)').run(a, b); db.prepare('INSERT INTO offer_blocks (item_id, offer_id) VALUES (141, ?)').run(b);
+  const third = await scan(); assert.deepEqual([third.fresh, third.new], [1, 1]);
 });

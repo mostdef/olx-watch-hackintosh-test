@@ -43,9 +43,16 @@ async function shell(req, ent = []) {
   if (hit) { ent[3] = 'cache'; return hit; }
   ent[3] = 'net'; return fetch(req);
 }
+// This worker's scope is the whole origin, and the origin is shared: other apps are published next to this one under their own paths
+// (tailscale serve --set-path, e.g. /exp-a). Only the app's own paths are ever handled; everything else goes to the network as if no
+// worker were installed (no cache, no offline page). A new top-level path of the app must be added here (test/sw.test.ts checks the files).
+const OWN = new Set(['/', '/index.html', ...CORE, ...EXTRA]);
+const ours = (path) => OWN.has(path) || path.startsWith('/api/') || path.startsWith('/thumbs/') || path.startsWith('/icons/');
+
 self.addEventListener('fetch', (e) => {
   const req = e.request, url = new URL(req.url);
-  if (req.method !== 'GET' || url.origin !== location.origin) return;
+  if (url.origin !== location.origin || !ours(url.pathname)) return;   // first: not this app's business
+  if (req.method !== 'GET') return;
   if (url.pathname === '/sw.js' || url.pathname === '/diag.html') return;   // the network test must always measure the network
   if (req.mode === 'navigate') {
     // the app shell is the cached snapshot (instant, consistent); if it is missing/broken fall back to the network, then the offline page
@@ -76,7 +83,7 @@ self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const target = new URL(e.notification.data?.url || '/#/inbox', location.origin).href;
   e.waitUntil((async () => {
-    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const all = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter((c) => ours(new URL(c.url).pathname));   // never take over another app's tab
     for (const c of all) { if ('focus' in c) { await c.focus(); if ('navigate' in c) { try { await c.navigate(target); } catch { c.postMessage({ type: 'goto', url: target }); } } else c.postMessage({ type: 'goto', url: target }); return; } }
     await self.clients.openWindow(target);
   })());

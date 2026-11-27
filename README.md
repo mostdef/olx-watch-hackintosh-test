@@ -51,6 +51,8 @@ fills a throw-away DB with 100 days of **fake** history (offers titled `[DEMO]`)
 The server binds 127.0.0.1 only. To reach it from your phone, expose it inside your tailnet (never public): `tailscale serve --bg 4747`
 (not `tailscale funnel`), then open `https://<machine>.<tailnet>.ts.net`. Undo with `tailscale serve --https=443 off`.
 
+**Shared origin:** other things published on this hostname with `tailscale serve --set-path` (the ad-hoc `/exp-*` demos) share the app's origin. The service worker handles only the app's own paths and leaves the rest alone, but they still share cookies, local storage and caches, and their scripts can call the app's API. Give anything you don't fully trust its own port (`--https=8443`), which is a separate origin.
+
 ## Adding / editing a tracked item
 **Track item** (dashboard) opens a 4-step flow, phone-friendly: 1 name + search words (or paste an OLX search link, which is parsed into query/category/city/price/condition) →
 2 OLX category (browse the tree or search it; the tree is OLX's own category data, fetched once and cached 7 days in `data/categories.json`, with a bundled snapshot as offline fallback) →

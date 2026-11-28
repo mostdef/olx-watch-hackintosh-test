@@ -55,6 +55,34 @@ export function createArbiter(cfg = {}, viewportW = 390) {
 /** 0..1 strength of the APPROVE/REJECT stamp while dragging. */
 export const stamp = (dx, cfg = {}) => clamp(Math.abs(dx) / ((cfg.swipeDist ?? DEFAULTS.swipeDist) * 0.85), 0, 1);
 
+/**
+ * A single card in a list (dashboard/item tabs) showing more than one photo: the whole card is a tap target that opens
+ * the offer, so a horizontal drag on its thumbnail must flip photos WITHOUT ever letting the tap through, and a tap must
+ * never be swallowed as a (near-zero) swipe. Simpler than the deck's arbiter (one region, no up/approve/reject): undecided
+ * until the drag clears `slop`, then locked to 'swipe' (horizontal) or 'scroll' (vertical, left to the page) for its duration.
+ */
+export function createCardSwipe(cfg = {}) {
+  const c = { ...DEFAULTS, ...cfg }; let st = null;
+  return {
+    start({ x, y, t }) { st = { x0: x, y0: y, t0: t, x, y, t, mode: 'undecided' }; return true; },
+    move({ x, y, t }) {
+      if (!st) return { mode: 'none', dx: 0 };
+      st.x = x; st.y = y; st.t = t; const dx = x - st.x0, dy = y - st.y0;
+      if (st.mode === 'undecided' && Math.hypot(dx, dy) >= c.slop) st.mode = Math.abs(dx) > Math.abs(dy) * c.lockRatio ? 'swipe' : 'scroll';
+      return { mode: st.mode, dx };
+    },
+    end({ x, y, t } = {}) {
+      if (!st) return { action: 'none' };
+      const s = st; st = null;
+      const ex = x ?? s.x, ey = y ?? s.y, et = t ?? s.t, dx = ex - s.x0, dt = Math.max(1, et - s.t0), vx = dx / dt;
+      if (s.mode === 'undecided') return dt <= c.tapMs ? { action: 'tap' } : { action: 'none' };
+      if (s.mode === 'swipe') return { action: dx <= -c.photoDist || (vx <= -c.photoVel && dx <= -c.photoMinDist) ? 'next' : dx >= c.photoDist || (vx >= c.photoVel && dx >= c.photoMinDist) ? 'prev' : 'snap' };
+      return { action: 'none' };   // 'scroll': the page handled it, nothing to settle here
+    },
+    cancel() { st = null; },
+  };
+}
+
 /* ---------- photo carousel: which slides exist / get fetched ---------- */
 export const clampIndex = (i, total) => (total <= 0 ? 0 : clamp(i, 0, total - 1));
 /** Slides kept in the DOM (and decoded) for a card: previous, current, next — never more than 3. */

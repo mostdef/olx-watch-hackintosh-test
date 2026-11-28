@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 // @ts-ignore plain browser module
-import { createArbiter, createPull, mergeWithQueue, photoWindow, prefetchIndex, nextCardPrefetch, clampIndex, stamp, DEFAULTS } from '../public/gesture.js';
+import { createArbiter, createPull, createCardSwipe, mergeWithQueue, photoWindow, prefetchIndex, nextCardPrefetch, clampIndex, stamp, DEFAULTS } from '../public/gesture.js';
 
 type P = { x: number; y: number; t: number };
 function run(a: any, region: 'photo' | 'info', pts: P[], third = 'center') {
@@ -58,6 +58,38 @@ test('arbiter: thresholds are configurable', () => {
   const a = createArbiter({ swipeDist: 200, swipeVel: 9, swipeMinDist: 999 });
   assert.equal(run(a, 'info', drag(100, 600, 260, 600, 300)).action, 'spring'); assert.equal(run(a, 'info', drag(60, 600, 280, 600, 600)).action, 'approve');
   assert.ok(stamp(45) > 0.5 && stamp(500) === 1 && stamp(0) === 0 && stamp(-45) === stamp(45)); assert.equal(DEFAULTS.edgeGuard, 20);
+});
+
+function runSwipe(a: any, pts: P[]) {
+  const [p0, ...rest] = pts; a.start(p0);
+  let last: any; for (const p of rest) last = a.move(p);
+  return { last, end: a.end(rest.at(-1) ?? p0) };
+}
+test('card swipe: a horizontal drag on a list card\'s photo strip flips photos, never falls through as the card\'s tap', () => {
+  const a = createCardSwipe();
+  assert.equal(runSwipe(a, drag(300, 200, 120, 205, 300)).end.action, 'next');
+  assert.equal(runSwipe(a, drag(100, 200, 280, 195, 300)).end.action, 'prev');
+  assert.equal(runSwipe(a, drag(200, 200, 215, 200, 400)).end.action, 'snap', 'short slow drag springs back, but is still never a tap');
+  assert.equal(runSwipe(a, drag(250, 200, 225, 200, 30)).end.action, 'next', 'a quick flick is enough');
+});
+test('card swipe: a vertical drag is left to the page (list scrolling) — never a flip, never the card\'s tap', () => {
+  const a = createCardSwipe();
+  const r = runSwipe(a, drag(200, 400, 205, 150, 250)); assert.equal(r.last.mode, 'scroll'); assert.equal(r.end.action, 'none');
+  assert.equal(runSwipe(a, drag(200, 150, 195, 420, 250)).end.action, 'none');
+});
+test('card swipe: a stationary press is a tap (opens the offer); a long hold without movement is neither', () => {
+  const a = createCardSwipe();
+  assert.equal(runSwipe(a, [{ x: 200, y: 300, t: 0 }, { x: 201, y: 300, t: 90 }]).end.action, 'tap');
+  assert.equal(runSwipe(a, [{ x: 200, y: 300, t: 0 }, { x: 201, y: 300, t: 900 }]).end.action, 'none');
+});
+test('card swipe: diagonal drags lock to the dominant axis and cannot flip mode mid-drag', () => {
+  const a = createCardSwipe(); a.start({ x: 200, y: 300, t: 0 });
+  assert.equal(a.move({ x: 215, y: 290, t: 20 }).mode, 'swipe'); assert.equal(a.move({ x: 230, y: 100, t: 60 }).mode, 'swipe', 'stays a swipe once locked');
+  a.cancel(); a.start({ x: 200, y: 300, t: 0 }); assert.equal(a.move({ x: 206, y: 330, t: 20 }).mode, 'scroll');
+});
+test('card swipe: thresholds are configurable, same shape as the deck\'s photo flip', () => {
+  const a = createCardSwipe({ photoDist: 200, photoVel: 9, photoMinDist: 999 });
+  assert.equal(runSwipe(a, drag(100, 200, 260, 200, 300)).end.action, 'snap'); assert.equal(runSwipe(a, drag(280, 200, 60, 200, 600)).end.action, 'next');
 });
 
 test('photo window: at most 3 slides (prev/current/next), clamped; prefetch only the next; next card prefetches its first photo only', () => {

@@ -1,15 +1,7 @@
 // Swipe review deck: one offer card at a time (current + next 2 in the DOM), photo carousel inside the card, optimistic decisions.
 import { normalizeSort, DEFAULT_SORT, sortShort } from './sorts.js';
 import { createArbiter, stamp, photoWindow, prefetchIndex, clampIndex, DEFAULTS } from './gesture.js';
-
-const stemOf = (f) => f.replace(/\.[a-z0-9]+$/i, '');
-const small = (u, w, h) => (u || '').replace(/;s=\d+x\d+/, `;s=${w}x${h}`);
-/** Photo i of an offer: local thumb first (instant, immutable-cached), upgraded to the 900 px size when shown, OLX remote as fallback. */
-export const photoSrc = (o, i) => {
-  const l = o.photos?.[i], r = o.remote_photos?.[i];
-  return { thumb: l ? `/thumbs/${stemOf(l)}.jpg` : small(r, 480, 360), medium: l ? `/thumbs/${stemOf(l)}.m.jpg` : small(r, 900, 675), remote: r ? small(r, 480, 360) : null, full: l ? `/photos/${l}` : r || null };
-};
-export const photoCount = (o) => Math.max(o.photos?.length ?? 0, o.remote_photos?.length ?? 0, o.photo_total ?? 0 ? Math.min(o.photo_total, 40) : 0);
+import { photoSrc, photoCount } from './photos.js';
 
 export async function viewDeck(ctx, which) {
   const { app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending, onLeave, store, ago, refreshBadge, sorts, openSortSheet } = ctx;

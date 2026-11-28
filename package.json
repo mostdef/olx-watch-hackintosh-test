@@ -23,6 +23,7 @@
     "push:keys": "node scripts/gen-vapid.mjs",
     "pwa:check": "node scripts/pwa-check.mjs",
     "e2e": "node scripts/e2e-reject.mjs",
+    "e2e:cardswipe": "node scripts/e2e-cardswipe.mjs",
     "e2e:stall": "node scripts/e2e-stall.mjs",
     "telemetry:check": "node scripts/telemetry-check.mjs",
     "coldstart": "node scripts/coldstart.mjs",

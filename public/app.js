@@ -5,7 +5,8 @@ import { makeSortable } from './drag.js';
 import { attachSheetDrag } from './sheetdrag.js';
 import { openScanPanel, closeScanPanel, inlineScanLog } from './scanlog.js';
 import { entrySort, sortsFor, sortShort, sortStore, normalizeSort, DEFAULT_SORT } from './sorts.js';
-import { mergeWithQueue, createPull, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
+import { mergeWithQueue, createPull, createCardSwipe, clampIndex, DEFAULTS as GESTURE_DEFAULTS } from './gesture.js';
+import { photoSrc } from './photos.js';
 const viewDeckLazy = async (...a) => (await import('./deck.js')).viewDeck(...a);
 const viewWizard = async (...a) => (await import('./wizard.js')).viewWizard(...a); // loaded only when the add/edit flow opens
 
@@ -559,6 +560,7 @@ async function viewItem(id, tab) {
     const cnt = Object.fromEntries(d.series.map((p) => [p.t, p.count]));
     charts.push(lineChart($('#main'), { id: 'main', height: 340, series, yFmt: money, yCompact: true, yUnit: 'zł', yMin0: true, tMax: Date.now(), extraTip: (t) => (cnt[t] ?? '?') + ' offers', empty: 'Approve offers below to build this chart', includeBackgroundInScale: true, markers: it.baseline_at ? [{ t: Date.parse(it.baseline_at), label: 'opening snapshot' }] : [] }));
     boxPlot($('#dist'), [{ label: 'Opening snapshot', color: '#ffc46b', dist: d.distribution.opening }, { label: 'Latest scan', color: col, dist: d.distribution.now }], (v) => money(v));
+    wireCardGalleries($('#offers'));
     $('#range').onclick = (e) => { const r = e.target.dataset.r; if (r) { range = r; store.set('range', r); load(); } };
     $('#tmin').onchange = (e) => { showMin = e.target.checked; render(d, offers); }; $('#tavg').onchange = (e) => { showAvg = e.target.checked; render(d, offers); };
     $('#tlines').onchange = (e) => { showLines = e.target.checked; store.set('lines', showLines ? '1' : '0'); render(d, offers); };
@@ -579,6 +581,7 @@ async function viewItem(id, tab) {
       $('#tabs').querySelectorAll('[data-t]').forEach((bt) => { const df = defs.find((x) => x[0] === bt.dataset.t); if (df) bt.querySelector('.c').textContent = df[2]; });
       const cur = defs.find((x) => x[0] === tab) || [0, tab, offers2.length]; setCtx(it.name, cur[1], cur[2]);
       $('#offers').innerHTML = listHtml(offers2, tab, shown);
+      wireCardGalleries($('#offers'));
     };
     $('#ctx-b').onclick = () => openJump({ currentId: id, tab, tabs: tabsDef, onItem: (i) => { location.hash = `#/item/${i}/${tab}`; }, onTab: (t) => { store.set('tab', t); history.replaceState(null, '', `#/item/${id}/${t}`); viewRoute(); } });
     $('#offers').onclick = (e) => {
@@ -600,7 +603,8 @@ async function viewItem(id, tab) {
 }
 
 function offerCard(o, tab, i = 0, itemId) {
-  const src = thumbSrc(o);
+  const n = o.photos.length;   // list endpoints cap this at 5 filenames (cheap strings — the badge/gallery never implies more than what's here)
+  const src = n ? photoSrc(o, 0).thumb : thumbSrc(o);
   const delta = o.first_price && o.price != null && o.first_price !== o.price ? ((o.price - o.first_price) / o.first_price) * 100 : null;
   const btn = { pending: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn no" data-d="rejected">✕ Reject</button>`, approved: `<button class="btn" data-d="pending">Back to pending</button><button class="btn no" data-d="rejected">✕ Reject</button>`, rejected: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn" data-d="pending">Restore to pending</button>`, removed: `<button class="btn" data-d="pending">Back to pending</button>`, scope: `<button class="btn ok" data-d="approved" title="Put it back into scope and the graphs">✓ Re-approve</button><button class="btn no" data-d="rejected">✕ Reject</button>` };
   btn.auto = btn.approved;
@@ -608,14 +612,59 @@ function offerCard(o, tab, i = 0, itemId) {
   btn.shortlist = o.out_of_scope ? btn.scope : o.removed_at ? btn.removed : btn[o.status];
   const star = `<button type="button" class="btn star ${o.shortlisted ? 'on' : ''}" data-shortlist="${o.shortlisted ? 0 : 1}" aria-pressed="${!!o.shortlisted}" title="${o.shortlisted ? 'Remove from shortlist' : 'Shortlist for buying'}">${o.shortlisted ? '★' : '☆'}</button>`;
   const mv = '<button class="btn mv" data-move title="Move to another item" aria-label="Move to another item">⇄</button>';
+  // n>1: a swipeable strip — only the first photo is in the DOM (native lazy); the rest are filenames only (cheap JSON) until the card is actually touched.
+  const photo = n > 1
+    ? `<div class="gtrack"><img class="gimg" data-k="0" src="${esc(src)}" width="480" height="360" loading="lazy" decoding="async" alt="" draggable="false"></div><div class="gdots">${Array.from({ length: n }, (_, k) => `<i class="${k === 0 ? 'on' : ''}"></i>`).join('')}</div>`
+    : (src ? `<img src="${esc(src)}" width="480" height="360" loading="lazy" decoding="async" alt="">` : '');
   return `<article class="panel offer hover" style="--i:${Math.min(i, 14)}" data-oid="${o.id}">
-    <a class="ph ${src ? '' : 'none'}" href="#/offer/${o.id}">${src ? `<img src="${esc(src)}" width="480" height="360" loading="lazy" decoding="async" alt="">` : ''}${o.photos.length > 1 ? `<span class="ct">${o.photos.length} 📷</span>` : ''}</a>
+    <a class="ph ${src ? '' : 'none'}${n > 1 ? ' gal' : ''}" href="#/offer/${o.id}"${n > 1 ? ` data-photos='${esc(JSON.stringify(o.photos))}'` : ''}>${photo}${n > 1 ? `<span class="ct">${n} 📷</span>` : ''}</a>
     <div class="b"><a class="ti" href="#/offer/${o.id}">${esc(o.title)}</a>
       <div class="row between"><span class="pr">${o.price != null ? money(o.price, o.currency) : esc(o.price_label || '—')}</span>${delta != null ? `<span class="delta ${delta < 0 ? 'down' : 'up'}">${delta < 0 ? '▼' : '▲'} ${Math.abs(delta).toFixed(1)}%</span>` : ''}</div>
       <div class="meta">${o.source === 'vinted' ? '<span class="tag vinted" title="Found on Vinted">Vinted</span>' : ''}${o.year ? `<span class="tag yr" title="Year of production (${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'read from the title' : 'from the description'})">${o.year}</span>` : (o.year_cap ? '<span class="tag yr unk" title="Year could not be determined">year ?</span>' : '')}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.moved_from ? `<button type="button" class="tag moved" data-unmove title="Moved here from ${esc(o.moved_from_name || 'another item')} — tap to move it back or elsewhere">moved${o.moved_from_name ? ' from ' + esc(clip(o.moved_from_name, 22)) : ''} ↩</button>` : ''}${o.auto ? '<span class="tag auto" title="Approved by autopilot, not by you">auto-approved</span>' : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}${o.shortlisted && tab !== 'shortlist' ? '<span class="tag star" title="Shortlisted for buying">★ shortlisted</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
       <div class="act">${btn[tab]}${star}${mv}</div></div></article>`;
 }
 
+/** Swipe through an offer's other photos right on its list card, without opening it. Only cards with >1 photo (the `.gal`
+ *  marker from offerCard) get wired; a photo beyond the first is created in the DOM — and so fetched — only once the card
+ *  is actually touched, never up front for a whole page of cards. A real swipe never falls through as the card's tap-to-open. */
+function wireCardGalleries(root) {
+  root.querySelectorAll('a.ph.gal').forEach((el) => {
+    if (el._galWired) return; el._galWired = true;
+    let photos; try { photos = JSON.parse(el.dataset.photos || '[]'); } catch { photos = []; }
+    const n = photos.length; if (n < 2) return;
+    const track = el.querySelector('.gtrack'), dots = [...el.querySelectorAll('.gdots i')];
+    const slides = new Map([[0, track.querySelector('img')]]);
+    let i = 0, dragId = null, swallowUntil = 0;
+    const ensure = (k) => {
+      if (slides.has(k) || k < 0 || k >= n) return;
+      const img = document.createElement('img'); img.className = 'gimg'; img.draggable = false; img.alt = ''; img.decoding = 'async'; img.width = 480; img.height = 360;
+      img.src = photoSrc({ photos }, k).thumb; img.style.transform = `translate3d(${(k - i) * 100}%,0,0)`; track.append(img); slides.set(k, img);
+    };
+    const layout = (dx = 0, animate = false) => {
+      for (const [k, img] of slides) { img.style.transition = animate ? 'transform .2s cubic-bezier(.2,.8,.2,1)' : 'none'; img.style.transform = `translate3d(calc(${(k - i) * 100}% + ${dx}px),0,0)`; }
+      dots.forEach((d, j) => d.classList.toggle('on', j === i));
+    };
+    const gesture = createCardSwipe();
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button > 0 || dragId != null) return;
+      gesture.start({ x: e.clientX, y: e.clientY, t: e.timeStamp }); dragId = e.pointerId; try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== dragId) return;
+      const r = gesture.move({ x: e.clientX, y: e.clientY, t: e.timeStamp });
+      if (r.mode === 'swipe') { if (e.cancelable) e.preventDefault(); ensure(r.dx < 0 ? i + 1 : i - 1); layout(r.dx); }
+    });
+    const finish = (e, cancelled) => {
+      if (e.pointerId !== dragId) return; dragId = null;
+      const r = cancelled ? { action: 'none' } : gesture.end({ x: e.clientX, y: e.clientY, t: e.timeStamp }); if (cancelled) gesture.cancel();
+      if (r.action === 'next' || r.action === 'prev') { const ni = clampIndex(i + (r.action === 'next' ? 1 : -1), n); if (ni !== i) { i = ni; swallowUntil = Date.now() + 500; } }
+      layout(0, true);
+    };
+    el.addEventListener('pointerup', (e) => finish(e, false)); el.addEventListener('pointercancel', (e) => finish(e, true));
+    el.addEventListener('dragstart', (e) => e.preventDefault());
+    el.addEventListener('click', (e) => { if (Date.now() < swallowUntil) { e.preventDefault(); e.stopPropagation(); } }, true);
+  });
+}
 
 const tabDefs = (c, it) => [['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['shortlist', 'Shortlist', c.shortlisted || 0], ...(it.autopilot || c.auto ? [['auto', 'Auto-approved', c.auto || 0]] : []), ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])];
 const EMPTY = { auto: 'Nothing has been approved by autopilot yet.', pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', shortlist: 'Nothing shortlisted yet. Tap ☆ on any offer to save it here for buying.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' };
@@ -654,6 +703,7 @@ async function viewInboxList() {
     app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Inbox</h1><div class="muted">${lists.reduce((a, l) => a + l[0].pending, 0)} offers waiting. Approve to include in price stats, reject to hide for good (reversible).</div></div><div class="row">${sortBtn(isort, 'isort-b')}<button class="btn sm" id="rf" title="Refresh">↻</button><button class="btn sm" id="gv">Category view</button></div></div>
     ${lists.length ? ctxHtml(lists[0][0].name, 'Pending', lists[0][0].pending) : ''}
     ${lists.length ? lists.map(([it, offers, st]) => `<section data-sec="${it.id}"><div class="card-h" style="margin:8px 0 12px"><h2><a href="#/item/${it.id}/pending" style="color:var(--text)">${esc(it.name)}</a> <span class="chip pending">${it.pending}</span></h2></div><div class="offers" data-item="${it.id}">${offers.slice(0, st.shown).map((x, i) => offerCard(x, 'pending', i)).join('')}${moreBtn(Math.max(offers.length, it.pending) - st.shown)}</div></section>`).join('') : '<div class="empty-state">Inbox zero — nothing waiting for review. 🎯</div>'}</div>`;
+    wireCardGalleries(app);
     app.querySelectorAll('.offers[data-item]').forEach((g) => g.onclick = async (e) => {
       const entry = lists.find((l) => String(l[0].id) === g.dataset.item);
       if (e.target.closest('[data-more]')) {

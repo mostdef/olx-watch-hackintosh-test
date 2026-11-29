@@ -85,7 +85,7 @@ function notifyReconnect() {
   const ping = () => { if (document.hidden) return; tfetch('/api/diag/ping', { cache: 'no-store' }, 8000, true).then(() => { if (!reachable) notifyReconnect(); reachable = true; }, () => { reachable = false; }); };
   const start = () => { ka ??= setInterval(ping, 25000); }, stop = () => { clearInterval(ka); ka = null; };
   document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else { ping(); start(); } }); if (!document.hidden) start(); }
-addEventListener('online', notifyReconnect); document.addEventListener('visibilitychange', () => { if (!document.hidden) queue.resume(); });
+addEventListener('online', notifyReconnect); document.addEventListener('visibilitychange', () => { if (!document.hidden) notifyReconnect(); });
 const bumpCounts = (c, fromTab, to) => {
   if (fromTab === 'auto' && c.active_approved > 0) c.active_approved--; const dec = { pending: 'pending', approved: 'active_approved', auto: 'auto', rejected: 'rejected', removed: 'removed', scope: 'out_of_scope' }[fromTab]; if (dec && c[dec] > 0) c[dec]--;
   if (to === 'approved') c.active_approved++; else if (to === 'pending') c.pending++; else if (to === 'rejected') c.rejected++;

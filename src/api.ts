@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { readdirSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import { type DB, PHOTO_DIR, nowIso } from './db.ts';
-import { setDecision, flagOutOfScope, type Decision } from './core/ingest.ts';
+import { setDecision, setShortlist, flagOutOfScope, type Decision } from './core/ingest.ts';
 import { itemSeries, itemDistribution } from './core/stats.ts';
 import { recentChanges } from './core/changes.ts';
 import { buildSearchUrl, parseSearchUrl, scopeReason, scopeReasonEx } from './olx/search.ts';
@@ -121,6 +121,8 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       if (r.gone) out.removed += r.c;
     }
     (out as any).auto = (db.prepare(`SELECT COUNT(*) c FROM offer_items WHERE item_id=? AND auto=1 AND status='approved' AND out_of_scope=0 AND removed_at IS NULL`).get(itemId) as any).c;
+    // shortlisted: "considering buying this one" — orthogonal to status/gone/out-of-scope, so counted on its own
+    (out as any).shortlisted = (db.prepare(`SELECT COUNT(*) c FROM offer_items WHERE item_id=? AND shortlisted_at IS NOT NULL`).get(itemId) as any).c;
     return out;
   };
   const lastRun = (itemId: number) => db.prepare('SELECT * FROM scrape_runs WHERE item_id=? ORDER BY id DESC LIMIT 1').get(itemId) as any;
@@ -490,8 +492,10 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const where = view === 'removed' ? `oi.removed_at IS NOT NULL AND oi.status != 'rejected' AND oi.out_of_scope=0`
       : view === 'scope' ? `oi.out_of_scope=1 AND oi.status != 'rejected'`
       : view === 'auto' ? `oi.auto=1 AND oi.status='approved' AND oi.removed_at IS NULL AND oi.out_of_scope=0`
+      // shortlist: everything the owner saved for buying, in any status/gone/out-of-scope state
+      : view === 'shortlist' ? `oi.shortlisted_at IS NOT NULL`
       : `oi.status = ?` + (view === 'approved' ? ' AND oi.removed_at IS NULL' : '') + (view === 'rejected' ? '' : ' AND oi.out_of_scope=0');
-    const args: any[] = [...(id ? [id] : []), ...(view === 'removed' || view === 'scope' || view === 'auto' ? [] : [view])];
+    const args: any[] = [...(id ? [id] : []), ...(['removed', 'scope', 'auto', 'shortlist'].includes(view) ? [] : [view])];
     const itemCond = id ? 'oi.item_id=? AND' : '';
     const limit = Math.max(1, Math.min(500, Number(q('limit')) || 500)), offset = Math.max(0, Number(q('offset')) || 0);
     const yc = supportsYear((itemRow(id) as any)?.category_path);
@@ -502,7 +506,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.category_id, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen, o.source,
         ${extra}
         ${deck ? 'substr(o.description,1,260) AS desc,' : ''}
-        oi.item_id, (SELECT name FROM items WHERE id=oi.item_id) AS item_name, oi.status, oi.auto, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
+        oi.item_id, (SELECT name FROM items WHERE id=oi.item_id) AS item_name, oi.status, oi.auto, oi.removed_at, oi.out_of_scope, oi.moved_from, oi.shortlisted_at, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
         (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) AS first_price,
         CASE WHEN o.price IS NOT NULL AND (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) > 0
              THEN (o.price - (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1)) * 1.0 / (SELECT price FROM price_history WHERE offer_id=o.id ORDER BY observed_at ASC LIMIT 1) END AS chg
@@ -512,8 +516,8 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const maxPhotos = deck ? 40 : 5;
     const list = rows.map((r) => {
       const local: string[] = JSON.parse(r.photos_local || '[]'), remote: string[] = JSON.parse(r.photos_remote || '[]');
-      const { photos_local, photos_remote, ...rest } = r;
-      return { ...rest, photos: local.slice(0, maxPhotos), photo_total: Math.max(local.length, remote.length), remote_photos: remote.slice(0, deck ? maxPhotos : 1), year_cap: yc };
+      const { photos_local, photos_remote, shortlisted_at, ...rest } = r;
+      return { ...rest, photos: local.slice(0, maxPhotos), photo_total: Math.max(local.length, remote.length), remote_photos: remote.slice(0, deck ? maxPhotos : 1), year_cap: yc, shortlisted: !!shortlisted_at };
     });
     return { list, total };
   };
@@ -557,6 +561,13 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     return ok ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404);
   });
 
+  // shortlist for buying: orthogonal to the decision (pending/approved/rejected) and to gone/out-of-scope
+  app.post('/api/items/:id/offers/:oid/shortlist', async (c) => {
+    const b = await c.req.json().catch(() => ({}));
+    const ok = setShortlist(db, Number(c.req.param('id')), c.req.param('oid'), !!b.on);
+    return ok ? c.json({ ok: true, on: !!b.on }) : c.json({ error: 'not found' }, 404);
+  });
+
   // bulk: {ids:[...], status}
   app.post('/api/items/:id/decisions', async (c) => {
     const { ids, status } = await c.req.json();
@@ -571,8 +582,8 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     if (!row) return c.json({ error: 'not found' }, 404);
     const history = db.prepare('SELECT observed_at AS t, price, currency FROM price_history WHERE offer_id=? ORDER BY observed_at').all(row.id);
     const baselines = (db.prepare('SELECT DISTINCT i.baseline_at b FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=? AND i.baseline_at IS NOT NULL').all(row.id) as any[]).map((r) => r.b);
-    const links = db.prepare(`SELECT oi.item_id, i.name AS item_name, oi.status, oi.auto, oi.decided_at, oi.first_seen, oi.last_seen, oi.removed_at, oi.out_of_scope, oi.moved_from
-      FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=?`).all(row.id);
+    const links = (db.prepare(`SELECT oi.item_id, i.name AS item_name, oi.status, oi.auto, oi.decided_at, oi.first_seen, oi.last_seen, oi.removed_at, oi.out_of_scope, oi.moved_from, oi.shortlisted_at
+      FROM offer_items oi JOIN items i ON i.id=oi.item_id WHERE oi.offer_id=?`).all(row.id) as any[]).map((l) => ({ ...l, shortlisted: !!l.shortlisted_at }));
     const moves = db.prepare(`SELECT m.id, m.at, m.mode, m.undone_at, m.from_item, m.to_item, fi.name AS from_name, ti.name AS to_name FROM offer_moves m LEFT JOIN items fi ON fi.id=m.from_item LEFT JOIN items ti ON ti.id=m.to_item WHERE m.offer_id=? ORDER BY m.id DESC`).all(row.id);
     const arow = db.prepare('SELECT status, photos_saved, photos_total, html_state, bytes, attempts, error, completed_at FROM archive WHERE offer_id=?').get(row.id) as any;
     return c.json({ offer: offerRow(row), history, links, baselines, moves, archive: arow ? { ...arow, photos: archivedPhotos(row.id) } : null });

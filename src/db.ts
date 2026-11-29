@@ -209,6 +209,9 @@ function migrate(db: DB) {
   const lcols = (db.prepare('PRAGMA table_info(offer_items)').all() as { name: string }[]).map((c) => c.name);
   if (!lcols.includes('moved_from')) db.exec('ALTER TABLE offer_items ADD COLUMN moved_from INTEGER');
   if (!lcols.includes('auto')) db.exec('ALTER TABLE offer_items ADD COLUMN auto INTEGER NOT NULL DEFAULT 0');   // 1 = approved by autopilot (a manual decision resets it)
+  // shortlisted: "considering buying this one", orthogonal to status (pending/approved/rejected) and to gone/out-of-scope
+  if (!lcols.includes('shortlisted_at')) db.exec('ALTER TABLE offer_items ADD COLUMN shortlisted_at TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_oi_shortlist ON offer_items(item_id) WHERE shortlisted_at IS NOT NULL');
   for (const [c, t] of [['autopilot', 'INTEGER NOT NULL DEFAULT 0'], ['autopilot_paused_at', 'TEXT'], ['autopilot_note', 'TEXT']] as const) if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);
   if (!lcols.includes('out_of_scope')) db.exec('ALTER TABLE offer_items ADD COLUMN out_of_scope INTEGER NOT NULL DEFAULT 0');
   for (const [c, t] of [['attr_filters', 'TEXT'], ['attr_unknown_ok', 'INTEGER NOT NULL DEFAULT 0'], ['generation', 'TEXT']] as const) if (!cols.includes(c)) db.exec(`ALTER TABLE items ADD COLUMN ${c} ${t}`);

@@ -95,6 +95,14 @@ export function setDecision(db: DB, itemId: number, offerId: string, status: Dec
   return ok;
 }
 
+/** Mark/unmark an offer as shortlisted for buying. Orthogonal to status (pending/approved/rejected): an offer can be
+ *  approved AND shortlisted, or still pending AND shortlisted. Never touched by setDecision or a scan. */
+export function setShortlist(db: DB, itemId: number, offerId: string, on: boolean, at = new Date().toISOString()): boolean {
+  bump();
+  const r = db.prepare('UPDATE offer_items SET shortlisted_at=? WHERE item_id=? AND offer_id=?').run(on ? at : null, itemId, offerId);
+  return Number(r.changes) > 0;
+}
+
 /** After editing an item's search scope: flag stored offers that fail the new local filters (terms / price / condition).
  *  Server-side changes (query, category, location) are resolved by the next complete scan. Nothing is deleted. */
 export function flagOutOfScope(db: DB, itemId: number, at = new Date().toISOString(), scopeReason?: (cfg: any, o: any) => string | null): number {

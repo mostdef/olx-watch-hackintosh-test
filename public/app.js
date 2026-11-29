@@ -70,6 +70,23 @@ const bumpCounts = (c, fromTab, to) => {
   if (fromTab === 'auto' && c.active_approved > 0) c.active_approved--; const dec = { pending: 'pending', approved: 'active_approved', auto: 'auto', rejected: 'rejected', removed: 'removed', scope: 'out_of_scope' }[fromTab]; if (dec && c[dec] > 0) c[dec]--;
   if (to === 'approved') c.active_approved++; else if (to === 'pending') c.pending++; else if (to === 'rejected') c.rejected++;
 };
+/** Optimistic shortlist (for buying) toggle, shared by every list that renders offerCard: flips the local flag + tab
+ *  count at once, posts in the background, and puts the card back (with a toast) if the sync actually fails.
+ *  `removeWhenOff`: drop the card from its list when un-starred (only correct while viewing the Shortlist tab itself). */
+function toggleShortlist(itemId, btnEl, offers, counts, redraw, removeWhenOff) {
+  const card = btnEl.closest('[data-oid]'); const oid = card.dataset.oid; const on = btnEl.dataset.shortlist === '1';
+  const o = offers.find((x) => x.id === oid), idx = offers.findIndex((x) => x.id === oid);
+  if (o) o.shortlisted = on;
+  if (counts) counts.shortlisted = Math.max(0, (counts.shortlisted || 0) + (on ? 1 : -1));
+  let removed = null;
+  if (removeWhenOff && !on && idx >= 0) { card.classList.add('leaving'); removed = offers.splice(idx, 1)[0]; setTimeout(redraw, 200); }
+  else redraw();
+  api(`/items/${itemId}/offers/${oid}/shortlist`, { method: 'POST', body: { on } }).catch((er) => {
+    if (o) o.shortlisted = !on; if (counts) counts.shortlisted = Math.max(0, (counts.shortlisted || 0) + (on ? -1 : 1));
+    if (removed) offers.splice(idx, 0, removed);
+    redraw(); toast(er.message, true);
+  });
+}
 
 const perfLog = []; // last API calls + route loads, shown in Settings so a slow phone can be diagnosed
 const perfNote = (e) => { perfLog.push({ t: Date.now(), ...e }); if (perfLog.length > 60) perfLog.shift(); };
@@ -440,7 +457,7 @@ function card(it, n) {
   const c = it.counts, now = it.now, ch = it.median_change_pct;
   return `<div class="panel hover ord-card" data-id="${it.id}" style="animation:rise .4s both;animation-delay:${n * 40}ms">
     <div class="ord-ctl"><button type="button" class="ord-h" aria-label="Drag ${esc(it.name)} to reorder (or use the arrow keys)">⋮⋮</button><button type="button" class="ord-up" aria-label="Move ${esc(it.name)} up">▲</button><button type="button" class="ord-dn" aria-label="Move ${esc(it.name)} down">▼</button></div>
-    <div class="card-h"><a class="t" href="#/item/${it.id}">${esc(it.name)}</a>${c.pending ? `<a class="chip pending" href="#/item/${it.id}/pending">${c.pending} pending</a>` : '<span class="chip">0 pending</span>'}</div>
+    <div class="card-h"><a class="t" href="#/item/${it.id}">${esc(it.name)}</a><div class="row" style="gap:6px">${c.shortlisted ? `<a class="chip star" href="#/item/${it.id}/shortlist">★ ${c.shortlisted}</a>` : ''}${c.pending ? `<a class="chip pending" href="#/item/${it.id}/pending">${c.pending} pending</a>` : '<span class="chip">0 pending</span>'}</div></div>
     <div class="row between" style="margin-bottom:6px"><div><span class="big">${now ? money(now.median) : '—'}</span> <span class="muted" style="font-size:12px">median</span></div>
       <div class="delta ${ch == null ? 'flat' : ch < -0.05 ? 'down' : ch > 0.05 ? 'up' : 'flat'}">${ch == null ? '' : (ch > 0 ? '▲ +' : ch < 0 ? '▼ ' : '') + ch.toFixed(1) + '%'}</div></div>
     <div id="c${it.id}"></div>
@@ -568,6 +585,8 @@ async function viewItem(id, tab) {
       if (e.target.closest('[data-more]')) { shown += PAGE; render(d, offers); return; }
       const mvb = e.target.closest('[data-move], [data-unmove]');
       if (mvb) { const o = offers.find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: id, itemName: it.name, offer: o, origin: mvb.hasAttribute('data-unmove') && o.moved_from ? { id: o.moved_from, name: o.moved_from_name } : null, onDone: () => load() }); return; }
+      const starBtn = e.target.closest('[data-shortlist]');
+      if (starBtn) { toggleShortlist(id, starBtn, offers, d.counts, () => redrawList(d, offers), tab === 'shortlist'); return; }
       const b = e.target.closest('[data-d]'); if (!b) return;
       const card = b.closest('[data-oid]'), oid = card.dataset.oid, to = b.dataset.d;
       queue.enqueue({ itemId: id, oid, status: to });                 // instant: no waiting for the network
@@ -585,18 +604,21 @@ function offerCard(o, tab, i = 0, itemId) {
   const delta = o.first_price && o.price != null && o.first_price !== o.price ? ((o.price - o.first_price) / o.first_price) * 100 : null;
   const btn = { pending: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn no" data-d="rejected">✕ Reject</button>`, approved: `<button class="btn" data-d="pending">Back to pending</button><button class="btn no" data-d="rejected">✕ Reject</button>`, rejected: `<button class="btn ok" data-d="approved">✓ Approve</button><button class="btn" data-d="pending">Restore to pending</button>`, removed: `<button class="btn" data-d="pending">Back to pending</button>`, scope: `<button class="btn ok" data-d="approved" title="Put it back into scope and the graphs">✓ Re-approve</button><button class="btn no" data-d="rejected">✕ Reject</button>` };
   btn.auto = btn.approved;
+  // the shortlist tab mixes offers of any status/scope/gone state: show the buttons for whatever it actually is right now
+  btn.shortlist = o.out_of_scope ? btn.scope : o.removed_at ? btn.removed : btn[o.status];
+  const star = `<button type="button" class="btn star ${o.shortlisted ? 'on' : ''}" data-shortlist="${o.shortlisted ? 0 : 1}" aria-pressed="${!!o.shortlisted}" title="${o.shortlisted ? 'Remove from shortlist' : 'Shortlist for buying'}">${o.shortlisted ? '★' : '☆'}</button>`;
   const mv = '<button class="btn mv" data-move title="Move to another item" aria-label="Move to another item">⇄</button>';
   return `<article class="panel offer hover" style="--i:${Math.min(i, 14)}" data-oid="${o.id}">
     <a class="ph ${src ? '' : 'none'}" href="#/offer/${o.id}">${src ? `<img src="${esc(src)}" width="480" height="360" loading="lazy" decoding="async" alt="">` : ''}${o.photos.length > 1 ? `<span class="ct">${o.photos.length} 📷</span>` : ''}</a>
     <div class="b"><a class="ti" href="#/offer/${o.id}">${esc(o.title)}</a>
       <div class="row between"><span class="pr">${o.price != null ? money(o.price, o.currency) : esc(o.price_label || '—')}</span>${delta != null ? `<span class="delta ${delta < 0 ? 'down' : 'up'}">${delta < 0 ? '▼' : '▲'} ${Math.abs(delta).toFixed(1)}%</span>` : ''}</div>
-      <div class="meta">${o.source === 'vinted' ? '<span class="tag vinted" title="Found on Vinted">Vinted</span>' : ''}${o.year ? `<span class="tag yr" title="Year of production (${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'read from the title' : 'from the description'})">${o.year}</span>` : (o.year_cap ? '<span class="tag yr unk" title="Year could not be determined">year ?</span>' : '')}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.moved_from ? `<button type="button" class="tag moved" data-unmove title="Moved here from ${esc(o.moved_from_name || 'another item')} — tap to move it back or elsewhere">moved${o.moved_from_name ? ' from ' + esc(clip(o.moved_from_name, 22)) : ''} ↩</button>` : ''}${o.auto ? '<span class="tag auto" title="Approved by autopilot, not by you">auto-approved</span>' : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
-      <div class="act">${btn[tab]}${mv}</div></div></article>`;
+      <div class="meta">${o.source === 'vinted' ? '<span class="tag vinted" title="Found on Vinted">Vinted</span>' : ''}${o.year ? `<span class="tag yr" title="Year of production (${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'read from the title' : 'from the description'})">${o.year}</span>` : (o.year_cap ? '<span class="tag yr unk" title="Year could not be determined">year ?</span>' : '')}<span>📍 ${esc(o.location || '—')}</span>${o.seller_type === 'business' ? '<span class="tag business">business</span>' : ''}${o.moved_from ? `<button type="button" class="tag moved" data-unmove title="Moved here from ${esc(o.moved_from_name || 'another item')} — tap to move it back or elsewhere">moved${o.moved_from_name ? ' from ' + esc(clip(o.moved_from_name, 22)) : ''} ↩</button>` : ''}${o.auto ? '<span class="tag auto" title="Approved by autopilot, not by you">auto-approved</span>' : ''}${o.removed_at ? '<span class="tag gone">gone</span>' : ''}${o.out_of_scope ? '<span class="tag gone" title="No longer matches this item’s search scope. Kept, but not in the graphs until re-approved.">out of scope</span>' : ''}${o.shortlisted && tab !== 'shortlist' ? '<span class="tag star" title="Shortlisted for buying">★ shortlisted</span>' : ''}<span>seen ${ago(o.item_first_seen || o.first_seen)}</span></div>
+      <div class="act">${btn[tab]}${star}${mv}</div></div></article>`;
 }
 
 
-const tabDefs = (c, it) => [['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ...(it.autopilot || c.auto ? [['auto', 'Auto-approved', c.auto || 0]] : []), ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])];
-const EMPTY = { auto: 'Nothing has been approved by autopilot yet.', pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' };
+const tabDefs = (c, it) => [['pending', 'Pending', c.pending], ['approved', 'Approved', c.active_approved], ['shortlist', 'Shortlist', c.shortlisted || 0], ...(it.autopilot || c.auto ? [['auto', 'Auto-approved', c.auto || 0]] : []), ['rejected', 'Rejected', c.rejected], ['removed', 'Gone', c.removed], ...(c.out_of_scope ? [['scope', 'Out of scope', c.out_of_scope]] : [])];
+const EMPTY = { auto: 'Nothing has been approved by autopilot yet.', pending: 'Inbox zero — nothing waiting for review. 🎯', approved: 'No approved offers yet. Approve offers from the Pending tab to feed the charts.', shortlist: 'Nothing shortlisted yet. Tap ☆ on any offer to save it here for buying.', rejected: 'Nothing rejected.', removed: 'No offers have disappeared yet.', scope: 'Nothing is out of scope.' };
 const listHtml = (offers, tab, shown) => (offers.length ? offers.slice(0, shown).map((o, i) => offerCard(o, tab, i)).join('') + moreBtn(offers.length - shown) : `<div class="empty-state" style="grid-column:1/-1">${EMPTY[tab]}</div>`);
 const moreBtn = (left) => (left > 0 ? `<div style="grid-column:1/-1;text-align:center"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more <span class="muted">(${left} left)</span></button></div>` : '');
 
@@ -642,6 +664,8 @@ async function viewInboxList() {
       }
       const mvb = e.target.closest('[data-move], [data-unmove]');
       if (mvb) { const o = entry[1].find((x) => x.id === mvb.closest('[data-oid]').dataset.oid); openMoveSheet({ itemId: entry[0].id, itemName: entry[0].name, offer: o, origin: mvb.hasAttribute('data-unmove') && o.moved_from ? { id: o.moved_from, name: o.moved_from_name } : null, onDone: async () => { const y = scrollY; await viewInbox(); scrollTo(0, y); } }); return; }
+      const starBtn = e.target.closest('[data-shortlist]');
+      if (starBtn) { toggleShortlist(entry[0].id, starBtn, entry[1], null, draw, false); return; }
       const b = e.target.closest('[data-d]'); if (!b) return;
       const card = b.closest('[data-oid]');
       queue.enqueue({ itemId: +g.dataset.item, oid: card.dataset.oid, status: b.dataset.d });   // instant, background sync
@@ -692,7 +716,7 @@ async function viewOffer(id) {
         <dl class="facts" style="margin-top:14px"><dt>Location</dt><dd>${esc(o.location || '—')}</dd><dt>Seller</dt><dd>${esc(o.seller_name || '—')} ${o.seller_type ? `<span class="tag ${o.seller_type}">${o.seller_type}</span>` : ''}</dd>
         ${Object.entries(o.params).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}
         ${o.year ? `<dt>Year of production</dt><dd>${o.year} <span class="muted">(${o.year_source === 'attr' ? 'OLX attribute' : o.year_source === 'title' ? 'from title' : 'from description'})</span></dd>` : ''}<dt>Source</dt><dd>${srcName(o)}</dd>${o.olx_created_at ? `<dt>Listed on OLX</dt><dd>${dt.format(Date.parse(o.olx_created_at))}</dd>` : ''}<dt>First seen</dt><dd>${dt.format(Date.parse(o.first_seen))}</dd><dt>Last seen</dt><dd>${dt.format(Date.parse(o.last_seen))}</dd><dt>Id</dt><dd class="mono">${esc(o.id)}</dd></dl></div>
-      <div class="panel"><div class="card-h"><h2>Tracked as</h2></div>${d.links.map((l) => `<div class="trk" data-oid="${o.id}"><div class="trk-n"><a href="#/item/${l.item_id}">${esc(l.item_name)}</a> <span class="tag ${l.status}">${l.status}</span>${l.auto ? ' <span class="tag auto">auto-approved</span>' : ''}${l.moved_from ? ' <span class="tag moved">moved</span>' : ''}${l.removed_at ? ' <span class="tag gone">gone</span>' : ''}</div><div class="trk-b" data-item="${l.item_id}"><button class="btn sm" data-move title="Move to another item">⇄ Move…</button>${l.status !== 'approved' ? '<button class="btn ok sm" data-d="approved">✓ Approve</button>' : ''}${l.status !== 'rejected' ? '<button class="btn no sm" data-d="rejected">✕ Reject</button>' : ''}${l.status !== 'pending' ? '<button class="btn sm" data-d="pending">Reset</button>' : ''}</div></div>`).join('')}</div>
+      <div class="panel"><div class="card-h"><h2>Tracked as</h2></div>${d.links.map((l) => `<div class="trk" data-oid="${o.id}"><div class="trk-n"><a href="#/item/${l.item_id}">${esc(l.item_name)}</a> <span class="tag ${l.status}">${l.status}</span>${l.auto ? ' <span class="tag auto">auto-approved</span>' : ''}${l.moved_from ? ' <span class="tag moved">moved</span>' : ''}${l.removed_at ? ' <span class="tag gone">gone</span>' : ''}${l.shortlisted ? ' <span class="tag star">★ shortlisted</span>' : ''}</div><div class="trk-b" data-item="${l.item_id}"><button type="button" class="btn sm star ${l.shortlisted ? 'on' : ''}" data-shortlist="${l.shortlisted ? 0 : 1}" title="${l.shortlisted ? 'Remove from shortlist' : 'Shortlist for buying'}">${l.shortlisted ? '★' : '☆'}</button><button class="btn sm" data-move title="Move to another item">⇄ Move…</button>${l.status !== 'approved' ? '<button class="btn ok sm" data-d="approved">✓ Approve</button>' : ''}${l.status !== 'rejected' ? '<button class="btn no sm" data-d="rejected">✕ Reject</button>' : ''}${l.status !== 'pending' ? '<button class="btn sm" data-d="pending">Reset</button>' : ''}</div></div>`).join('')}</div>
     </div></div>
     ${d.moves.length ? `<div class="panel"><div class="card-h"><h2>Moves</h2></div>${d.moves.map((m, i) => `<div class="row between" style="padding:5px 0;font-size:13px"><span class="${m.undone_at ? 'dim' : ''}">${dt.format(Date.parse(m.at))} · ${esc(m.from_name || '?')} → <b>${esc(m.to_name || '?')}</b>${m.undone_at ? ' · undone' : ''}</span>${!m.undone_at && !d.moves.slice(0, i).some((x) => !x.undone_at) ? `<button class="btn sm" data-undo="${m.id}">Undo</button>` : ''}</div>`).join('')}</div>` : ''}
     <div class="panel"><div class="card-h"><h2>Price history</h2><span class="muted" style="font-size:12px">${d.history.length} observations</span></div><div id="ph"></div></div>
@@ -706,6 +730,8 @@ async function viewOffer(id) {
   app.querySelectorAll('[data-undo]').forEach((b) => b.onclick = async () => { try { await api(`/moves/${b.dataset.undo}/undo`, { method: 'POST', body: {} }); toast('Move undone'); refreshBadge(); viewOffer(id); } catch (er) { toast(er.message, true); } });
   app.querySelectorAll('[data-item]').forEach((g) => g.onclick = (e) => {
     if (e.target.closest('[data-move]')) { const l = d.links.find((x) => x.item_id === +g.dataset.item); openMoveSheet({ itemId: l.item_id, itemName: l.item_name, offer: { id: o.id, title: o.title, status: l.status }, onDone: () => viewOffer(id) }); return; }
+    const starBtn = e.target.closest('[data-shortlist]');
+    if (starBtn) { const on = starBtn.dataset.shortlist === '1'; starBtn.disabled = true; api(`/items/${g.dataset.item}/offers/${id}/shortlist`, { method: 'POST', body: { on } }).then(() => viewOffer(id)).catch((er) => { starBtn.disabled = false; toast(er.message, true); }); return; }
     const b = e.target.closest('[data-d]'); if (!b) return; b.disabled = true; queue.enqueue({ itemId: +g.dataset.item, oid: id, status: b.dataset.d }); toast('Saved'); queue.drained().then(() => viewOffer(id)).catch(() => toast('Still syncing — it will finish in the background', true)); });
 }
 

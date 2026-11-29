@@ -6,7 +6,7 @@ import { tx, type DB } from '../db.ts';
 import { bump } from './version.ts';
 
 export class MoveError extends Error { constructor(public status: number, msg: string) { super(msg); } }
-type Link = { item_id: number; offer_id: string; status: string; decided_at: string | null; first_seen: string; last_seen: string; removed_at: string | null; out_of_scope: number; moved_from: number | null };
+type Link = { item_id: number; offer_id: string; status: string; decided_at: string | null; first_seen: string; last_seen: string; removed_at: string | null; out_of_scope: number; moved_from: number | null; shortlisted_at: string | null };
 const getLink = (db: DB, item: number, offer: string) => db.prepare('SELECT * FROM offer_items WHERE item_id=? AND offer_id=?').get(item, offer) as Link | undefined;
 
 export function moveOffer(db: DB, o: { from: number; to: number; offerId: string; mode: 'keep' | 'pending'; at?: string }) {
@@ -27,12 +27,12 @@ export function moveOffer(db: DB, o: { from: number; to: number; offerId: string
     db.prepare('INSERT OR IGNORE INTO offer_blocks (item_id, offer_id) VALUES (?,?)').run(o.from, o.offerId);
     db.prepare('DELETE FROM offer_blocks WHERE item_id=? AND offer_id=?').run(o.to, o.offerId);
     if (prevTarget) {
-      db.prepare('UPDATE offer_items SET status=?, decided_at=?, out_of_scope=0, moved_from=?, first_seen=MIN(first_seen, ?), last_seen=MAX(last_seen, ?) WHERE item_id=? AND offer_id=?')
-        .run(status, decided, origin, src.first_seen, src.last_seen, o.to, o.offerId);
+      db.prepare('UPDATE offer_items SET status=?, decided_at=?, out_of_scope=0, moved_from=?, first_seen=MIN(first_seen, ?), last_seen=MAX(last_seen, ?), shortlisted_at=? WHERE item_id=? AND offer_id=?')
+        .run(status, decided, origin, src.first_seen, src.last_seen, src.shortlisted_at, o.to, o.offerId);
     } else {
       // first_seen is carried over, so an opening-snapshot offer stays an opening-snapshot offer and never counts as "new" for the target
-      db.prepare('INSERT INTO offer_items (item_id, offer_id, status, decided_at, first_seen, last_seen, removed_at, out_of_scope, moved_from) VALUES (?,?,?,?,?,?,?,0,?)')
-        .run(o.to, o.offerId, status, decided, src.first_seen, src.last_seen, src.removed_at, origin);
+      db.prepare('INSERT INTO offer_items (item_id, offer_id, status, decided_at, first_seen, last_seen, removed_at, out_of_scope, moved_from, shortlisted_at) VALUES (?,?,?,?,?,?,?,0,?,?)')
+        .run(o.to, o.offerId, status, decided, src.first_seen, src.last_seen, src.removed_at, origin, src.shortlisted_at);
     }
     const id = Number(db.prepare('INSERT INTO offer_moves (offer_id, from_item, to_item, mode, at, prev) VALUES (?,?,?,?,?,?)')
       .run(o.offerId, o.from, o.to, o.mode, at, JSON.stringify({ src, prevTarget, hadBlockTo })).lastInsertRowid);
@@ -51,12 +51,12 @@ export function undoMove(db: DB, moveId: number, at = new Date().toISOString()) 
   tx(db, () => {
     if (prev.prevTarget) {
       const t = prev.prevTarget;
-      db.prepare('UPDATE offer_items SET status=?, decided_at=?, first_seen=?, last_seen=?, removed_at=?, out_of_scope=?, moved_from=? WHERE item_id=? AND offer_id=?')
-        .run(t.status, t.decided_at, t.first_seen, t.last_seen, t.removed_at, t.out_of_scope, t.moved_from, m.to_item, m.offer_id);
+      db.prepare('UPDATE offer_items SET status=?, decided_at=?, first_seen=?, last_seen=?, removed_at=?, out_of_scope=?, moved_from=?, shortlisted_at=? WHERE item_id=? AND offer_id=?')
+        .run(t.status, t.decided_at, t.first_seen, t.last_seen, t.removed_at, t.out_of_scope, t.moved_from, t.shortlisted_at, m.to_item, m.offer_id);
     } else db.prepare('DELETE FROM offer_items WHERE item_id=? AND offer_id=?').run(m.to_item, m.offer_id);
     const s = prev.src;
-    db.prepare('INSERT OR REPLACE INTO offer_items (item_id, offer_id, status, decided_at, first_seen, last_seen, removed_at, out_of_scope, moved_from) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(s.item_id, s.offer_id, s.status, s.decided_at, s.first_seen, s.last_seen, s.removed_at, s.out_of_scope, s.moved_from);
+    db.prepare('INSERT OR REPLACE INTO offer_items (item_id, offer_id, status, decided_at, first_seen, last_seen, removed_at, out_of_scope, moved_from, shortlisted_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(s.item_id, s.offer_id, s.status, s.decided_at, s.first_seen, s.last_seen, s.removed_at, s.out_of_scope, s.moved_from, s.shortlisted_at);
     db.prepare('DELETE FROM offer_blocks WHERE item_id=? AND offer_id=?').run(m.from_item, m.offer_id);
     if (prev.hadBlockTo) db.prepare('INSERT OR IGNORE INTO offer_blocks (item_id, offer_id) VALUES (?,?)').run(m.to_item, m.offer_id);
     db.prepare('UPDATE offer_moves SET undone_at=? WHERE id=?').run(at, moveId);

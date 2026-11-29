@@ -76,6 +76,19 @@ for (const m of ['hang', '500', 'offline']) for (const [name, hash] of VIEWS) aw
   mode = null; await ev(`document.getElementById('stalepill').click(); 1`);
   const ok = await until(`!document.getElementById('stalepill') && !document.querySelector('#app .empty-state[data-err]')`, 6000);
   return ok == null ? 'FAIL Retry did not clear the pill' : `content in ${t} ms, pill "${txt.slice(0, 44)}…", cleared ${ok} ms after Retry`; });
+// the owner's actual report: the pill sat for hours ("saved 9h ago") with Retry tapped "repeatedly" and never clearing.
+// A single manual tap already worked above; what was missing is that nothing retries on its own once the connection is back —
+// so if a tap lands in a dead window (asleep Mac, spotty tailnet) the banner is stuck until the owner notices and tries again.
+// Reconnect signals (`online`, coming back to the foreground) must retry the failed read themselves, same as the decision queue already does.
+for (const [label, fire] of [['the "online" event', `dispatchEvent(new Event('online'))`], ['coming back to the foreground', `Object.defineProperty(document, 'hidden', { value: false, configurable: true }); document.dispatchEvent(new Event('visibilitychange'))`]]) {
+  await step(`inbox, saved data: API hang → pill, then clears itself on ${label} — no tap needed`, async () => {
+    mode = null; await goto('#/inbox'); if ((await until(`!document.querySelector('#app .skeleton') && document.getElementById('app').innerText.length > 30 && document.getElementById('app').dataset.reval !== 'pending'`, 6000)) == null) return 'FAIL baseline load';
+    await sleep(150); mode = 'hang'; match = /./; await goto('#/inbox');
+    const p = await until(`document.getElementById('stalepill')?.className === 'failed'`, 6000); if (p == null) return 'FAIL no pill';
+    mode = null; await ev(`(() => { ${fire}; return 1; })()`);   // the owner never touches the pill: connectivity alone must be enough
+    const ok = await until(`!document.getElementById('stalepill')`, 6000);
+    return ok == null ? 'FAIL pill did not clear on its own' : `pill after ${p} ms, cleared ${ok} ms after ${label} (no tap)`; });
+}
 await step('saved data is swapped silently when the live answer differs and the page was not touched', async () => {
   mode = null; await goto('#/inbox'); await until(`/waiting/.test(document.getElementById('app').innerText) && document.getElementById('app').dataset.reval !== 'pending'`, 5000);
   const before = await ev(`document.querySelector('#app .muted').innerText`);

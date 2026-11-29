@@ -977,14 +977,20 @@ syncHeaderHeight(); addEventListener('resize', syncHeaderHeight);
 let routeSeq = 0, swapWith = null, lastUsed = [];
 const refetch = (k) => (k.startsWith('L:') ? apiList(k.slice(2), { live: true, bg: true, raw: true }) : api(k, { live: true, bg: true, raw: true }));
 /** The pill that says the screen shows saved data: updating… / couldn't update (Retry) / newer data available (Update). */
+let pillRetry = null;   // the failed pill's own retry, so a reconnect can clear it without the owner having to find and tap it
 function stalePill(state, since, onTap, err) {
   let el = document.getElementById('stalepill');
+  pillRetry = state === 'failed' ? onTap : null;
   if (!state) { el?.remove(); delete app.dataset.stale; return; }
   if (!el) { el = document.createElement('button'); el.type = 'button'; el.id = 'stalepill'; document.body.append(el); }
   app.dataset.stale = state; el.className = state; el.onclick = onTap || null; el.disabled = !onTap;
   const age = since ? ago(new Date(since).toISOString()).replace('just now', 'a moment ago') : '';
   el.textContent = state === 'updating' ? 'Updating…' : state === 'newer' ? 'New data — tap to update' : `${err && err.kind !== 'offline' ? `Couldn’t update (${errKind(err)})` : 'No connection to your Mac'} — saved ${age} · Retry`;
 }
+// A "couldn't update" pill otherwise sits until the owner notices and taps it (unlike queued decisions, which already retry themselves):
+// the same reconnect signals that wake the decision queue also retry whatever read just failed, so the banner can clear itself.
+addEventListener('online', () => pillRetry?.());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pillRetry?.(); });
 /** After a view was painted from saved data: fetch the same reads live (in parallel), then redraw only if something changed. */
 async function revalidate(used, seq) {
   const since = Math.min(...[...used.values()].map((h) => h.t)), started = Date.now(); let touched = false; const off = new AbortController();

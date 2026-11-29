@@ -12,13 +12,19 @@ const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '-
 for (let i = 0; i < 60; i++) { try { if ((await fetch(BASE + '/healthz')).ok) break; } catch {} await sleep(200); }
 const cport = 9700 + Math.floor(Math.random() * 90);
 const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${cport}`, `--user-data-dir=${tmp}/prof`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
-let ws, id = 0; const pend = new Map();
+let ws, id = 0, wsDead = null; const pend = new Map();
 for (let i = 0; i < 40; i++) { try { const t = await (await fetch(`http://127.0.0.1:${cport}/json`)).json(); ws = new WebSocket(t.find((x) => x.type === 'page').webSocketDebuggerUrl); break; } catch { await sleep(300); } }
 await new Promise((r) => (ws.onopen = r));
-const send = (method, params = {}) => new Promise((res) => { const i = ++id; pend.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+// a dead/crashed Chrome must fail fast, not hang every pending and future CDP call forever (no onclose/onerror handling here used to mean a lost connection just sat waiting)
+ws.onclose = ws.onerror = () => { wsDead ??= new Error('Chrome DevTools connection closed or crashed'); for (const p of pend.values()) { clearTimeout(p.timer); p.reject(wsDead); } pend.clear(); };
+const send = (method, params = {}) => new Promise((resolve, reject) => {
+  if (wsDead) return reject(wsDead);
+  const i = ++id, timer = setTimeout(() => { pend.delete(i); reject(new Error(`CDP ${method} timed out after 15s (Chrome unresponsive)`)); }, 15000);
+  pend.set(i, { resolve, reject, timer }); ws.send(JSON.stringify({ id: i, method, params }));
+});
 // failure injection: every /api/ request of the page passes through here
 let mode = null, match = /./, held = 0;
-ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pend.has(d.id)) { pend.get(d.id)(d); pend.delete(d.id); return; }
+ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pend.has(d.id)) { const p = pend.get(d.id); pend.delete(d.id); clearTimeout(p.timer); p.resolve(d); return; }
   if (d.method !== 'Fetch.requestPaused') return; const requestId = d.params.requestId, hit = mode && match.test(d.params.request.url);
   if (!hit) send('Fetch.continueRequest', { requestId });
   else if (mode === 'slow') setTimeout(() => send('Fetch.continueRequest', { requestId }), 700);                 // answered late

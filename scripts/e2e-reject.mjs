@@ -41,6 +41,14 @@ async function tap(selector, nth = 0) {
   await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: r.x, y: r.y }] }); await sleep(40);
   await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
+/** Poll until `selector` exists (or `timeoutMs` elapses) instead of a fixed sleep — the move sheet fills its body
+ *  from an async `/move-targets` fetch, so a tap right after opening it can race that network round trip
+ *  (observed in CI: the "Moved chip" tests occasionally find the sheet still showing its loading skeleton). */
+async function waitFor(selector, timeoutMs = 4000, interval = 80) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) { if (await ev(`!!document.querySelector(${JSON.stringify(selector)})`)) return true; await sleep(interval); }
+  return false;
+}
 const results = [];
 const step = async (name, fn) => { const e0 = errors.length, f0 = failed.length; try { const note = await fn(); results.push([note?.startsWith?.('FAIL') ? 'FAIL' : 'PASS', name, note ?? '', errors.slice(e0).concat(failed.slice(f0)).join(' | ')]); } catch (e) { results.push(['FAIL', name, e.message, errors.slice(e0).concat(failed.slice(f0)).join(' | ')]); } };
 const status = async (item, oid) => (await api(`/items/${item}/offers?view=${'pending'}`)).find((o) => o.id === oid) ? 'pending' : (await api(`/items/${item}/offers?view=rejected`)).find((o) => o.id === oid) ? 'rejected' : (await api(`/items/${item}/offers?view=approved`)).find((o) => o.id === oid) ? 'approved' : 'other';
@@ -311,7 +319,7 @@ const E1 = items.find((i) => i.id !== D.id && i.id !== A.id) ?? B;
 await step('Moved chip, destination item tab: tap chip -> "Move back" -> offer is back in the origin item; toast Undo moves it here again', async () => {
   const [m] = await movedSetup(D.id, E1.id); await goto(`#/item/${E1.id}/pending`); await sleep(1300);
   const hasChip = await ev(`!!document.querySelector('.offer[data-oid="${m.oid}"] [data-unmove]')`); const label = await ev(`document.querySelector('.offer[data-oid="${m.oid}"] [data-unmove]')?.textContent`);
-  await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await sleep(900);
+  await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await waitFor('#sheet .mrow, #sheet .muted');
   const origin = await ev(`document.querySelector('#sheet .mrow.origin .mn')?.innerText`);
   await tap('#sheet .mrow.origin [data-back]'); await sleep(1500);
   const w1 = await where(m.oid), toast = await ev(`document.querySelector('.toast')?.innerText.replace(/\\n/g,' ')`);
@@ -320,7 +328,7 @@ await step('Moved chip, destination item tab: tap chip -> "Move back" -> offer i
 await step('Moved chip, Inbox list view: same one-tap move back', async () => {
   const [m] = await movedSetup(D.id, E1.id); await ev("localStorage.setItem('olxw.inbox','list')"); await goto('#/inbox'); await sleep(1500);
   const has = await ev(`!!document.querySelector('.offer[data-oid="${m.oid}"] [data-unmove]')`); if (!has) return `FAIL no chip in the Inbox list for ${m.oid}`;
-  await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await sleep(900); await tap('#sheet .mrow.origin [data-back]'); await sleep(1500);
+  await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await waitFor('#sheet .mrow, #sheet .muted'); await tap('#sheet .mrow.origin [data-back]'); await sleep(1500);
   const w = await where(m.oid); await ev("localStorage.removeItem('olxw.inbox')");
   return w === `${m.from}:pending` ? `moved back from the Inbox list -> ${w}` : `FAIL ${w}`; });
 await step('Moved chip, swipe deck: chip on the card, tap it, move back, deck advances (no new swipe direction)', async () => {
@@ -330,12 +338,12 @@ await step('Moved chip, swipe deck: chip on the card, tap it, move back, deck ad
   // bring the moved card to the top by deciding the ones above it through the API-free path: use the deck sort that puts newest first and just walk with approve until our card is on top
   for (let i = 0; i < 40 && (await ev(`document.querySelector('.dcard.d0')?.dataset.oid`)) !== m.oid; i++) { await tap('[data-act=reject]'); await sleep(450); }
   const onTop = (await ev(`document.querySelector('.dcard.d0')?.dataset.oid`)) === m.oid; if (!onTop) return 'FAIL moved card never reached the top';
-  const chip = await ev(`document.querySelector('.dcard.d0 [data-unmove]')?.innerText`); await tap('.dcard.d0 [data-unmove]'); await sleep(900);
+  const chip = await ev(`document.querySelector('.dcard.d0 [data-unmove]')?.innerText`); await tap('.dcard.d0 [data-unmove]'); await waitFor('#sheet .mrow, #sheet .muted');
   const origin = await ev(`document.querySelector('#sheet .mrow.origin .mn')?.innerText`); await tap('#sheet .mrow.origin [data-back]'); await sleep(1500);
   const w = await where(m.oid), next = await ev(`document.querySelector('.dcard.d0')?.dataset.oid`);
   void top; return /moved from/i.test(chip) && /↩/.test(origin) && w === `${m.from}:pending` && next !== m.oid ? `deck chip "${chip}", moved back -> ${w}, deck advanced` : `FAIL chip=${chip} origin=${origin} w=${w} next=${next}`; });
 await step('Moved chip: "move elsewhere" still lists the other items and the counts stay consistent', async () => {
-  const [m] = await movedSetup(D.id, E1.id); await goto(`#/item/${E1.id}/pending`); await sleep(1300); await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await sleep(900);
+  const [m] = await movedSetup(D.id, E1.id); await goto(`#/item/${E1.id}/pending`); await sleep(1300); await tap(`.offer[data-oid="${m.oid}"] [data-unmove]`); await waitFor('#sheet .mrow, #sheet .muted');
   const rows = await ev(`document.querySelectorAll('#sheet .mrow:not(.origin)').length`), dupOrigin = await ev(`[...document.querySelectorAll('#sheet .mrow:not(.origin) .mn')].some(e=>e.innerText.trim()===${JSON.stringify(m.fromName)})`);
   await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`); const cc = await api('/counts-check');
   return rows >= 1 && !dupOrigin && cc.consistent ? `${rows} other targets, origin not repeated, counts consistent` : `FAIL rows=${rows} dupOrigin=${dupOrigin} consistent=${cc.consistent}`; });

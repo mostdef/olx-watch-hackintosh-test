@@ -24,6 +24,7 @@ export interface ParsedOffer {
   categoryId?: number | null;
   year?: number | null;
   yearSource?: 'attr' | 'title' | 'desc' | null;
+  source?: 'olx' | 'vinted';   // which marketplace this came from; omitted (or 'olx') for every OLX offer, 'vinted' for src/vinted/parse.ts
 }
 
 export interface ParsedPage {

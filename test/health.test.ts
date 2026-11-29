@@ -19,8 +19,8 @@ test('/healthz: cheap, structured, reports loop lag, queues, scan and mail statu
   assert.equal(res.status, 200); assert.ok(Date.now() - t0 < 200);
   assert.equal(h.ok, true); assert.equal(typeof h.uptime_s, 'number'); assert.equal(typeof h.rss_mb, 'number');
   for (const k of ['now_ms', 'p99_ms', 'max_ms']) assert.equal(typeof h.loop[k], 'number', k);
-  assert.deepEqual(Object.keys(h.queues).sort(), ['photos', 'repair_running', 'step', 'thumbs']);
-  assert.ok('last' in h.scan && 'running_items' in h.scan); assert.equal(h.mail.configured, false);
+  assert.deepEqual(Object.keys(h.queues).sort(), ['photos', 'repair_running', 'step', 'thumbs', 'vinted_photos']);
+  assert.ok('last' in h.scan && 'running_items' in h.scan && 'running_items_vinted' in h.scan); assert.equal(h.mail.configured, false);
   assert.ok(lagSnapshot().p99_ms >= 0);
 });
 

@@ -11,6 +11,7 @@ import { getPushConfig, startPush, sendPushAlert } from './push/service.ts';
 import { repairPhotos, backfillThumbs } from './photos.ts';
 import { seedItems } from './seed.ts';
 import { OlxClient } from './olx/client.ts';
+import { VintedClient } from './vinted/client.ts';
 import { createApp } from './api.ts';
 import { startScheduler } from './scheduler.ts';
 import { startDiagLite } from './diaglite.ts';
@@ -23,17 +24,18 @@ log('info', 'boot', { pid: process.pid, node: process.version, cwd: process.cwd(
 if ((db.prepare('SELECT COUNT(*) c FROM items').get() as any).c === 0) log('info', 'seeded items', { n: seedItems(db) });
 db.prepare("UPDATE scrape_runs SET status='error', finished_at=?, message='interrupted (process stopped)' WHERE status='running'").run(new Date().toISOString());
 const client = process.env.OLX_WATCH_FAKE_OLX === '1' ? (await import('./olx/fake.ts')).fakeOlxClient() : new OlxClient();   // fake: test servers only
+const vintedClient = new VintedClient();   // no fake double yet: every seeded/demo item has vinted_enabled=0, so this never touches the network in test servers
 const mailCfg = getMailConfig();
 const pushCfg = getPushConfig();
-const app = createApp(db, client, mailCfg, { cfg: pushCfg });
-const archiveNet = process.env.OLX_WATCH_NO_ARCHIVE_WORKER !== '1'; // test servers must not download from OLX
-hooks.onApproved = (offerId) => { try { enqueueArchive(db, offerId); if (archiveNet) setTimeout(() => runArchiveWorker(db, client).catch(() => {}), 300); } catch (e) { log('error', 'archive enqueue failed', { error: String(e) }); } };
+const app = createApp(db, client, mailCfg, { cfg: pushCfg }, vintedClient);
+const archiveNet = process.env.OLX_WATCH_NO_ARCHIVE_WORKER !== '1'; // test servers must not download from OLX (or Vinted)
+hooks.onApproved = (offerId) => { try { enqueueArchive(db, offerId); if (archiveNet) setTimeout(() => runArchiveWorker(db, client, undefined, vintedClient).catch(() => {}), 300); } catch (e) { log('error', 'archive enqueue failed', { error: String(e) }); } };
 scanHooks.afterScan = async (id) => { try { refreshSnapshots(db, id); } catch { /* never break a scan */ } await Promise.allSettled([sendAlertForItem(db, id, { cfg: mailCfg }), sendPushAlert(db, id, { cfg: pushCfg })]); };
 const port = Number(process.env.PORT ?? 4747);
 const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
   resetLag(); // lag stats start now: module loading before this point is not request-affecting
   log('info', 'listening', { port, base_url: mailCfg.baseUrl, boot_ms: Math.round(process.uptime() * 1000) });
-  startScheduler(db, client);
+  startScheduler(db, client, vintedClient);
   // housekeeping runs AFTER the server is already answering, in small yielding batches (never blocks requests)
   setTimeout(async () => {
     health.counters.repairRunning = true; health.counters.bootStep = 'photo-repair';
@@ -51,7 +53,7 @@ const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, () => {
   startPush(db, { cfg: pushCfg });
   // permanent archive of approved offers: backfill what is missing, then retry anything incomplete every few minutes
   { const n = backfillArchive(db); if (n) log('info', 'archive backfill queued', { offers: n }); }
-  if (archiveNet) { setTimeout(() => runArchiveWorker(db, client).catch(() => {}), 8000); setInterval(() => { runArchiveWorker(db, client).catch(() => {}); }, 120_000).unref(); }
+  if (archiveNet) { setTimeout(() => runArchiveWorker(db, client, undefined, vintedClient).catch(() => {}), 8000); setInterval(() => { runArchiveWorker(db, client, undefined, vintedClient).catch(() => {}); }, 120_000).unref(); }
   let backing = false; // daily backup (03:15), never overlapping, never blocking (copies yield)
   setInterval(() => { if (backing) return; backing = true; backupIfDue(db).catch((e) => log('error', 'backup tick failed', { error: String(e) })).finally(() => { backing = false; }); }, 60_000).unref();
 }) as import('node:http').Server;

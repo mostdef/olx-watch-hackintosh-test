@@ -26,15 +26,15 @@ export const lagSnapshot = () => ({
   max_ms: Math.round(Math.max(windowMax, hist.max / 1e6)),
 });
 
-export function healthReport(db: DB, extra: { photoQueue: number; mail: unknown; scanRunning: number[]; archive?: unknown; backup?: unknown }) {
+export function healthReport(db: DB, extra: { photoQueue: number; vintedPhotoQueue?: number; mail: unknown; scanRunning: number[]; vintedScanRunning?: number[]; archive?: unknown; backup?: unknown }) {
   const lastRun = db.prepare('SELECT id,item_id,started_at,finished_at,status,message FROM scrape_runs ORDER BY id DESC LIMIT 1').get() as any;
   const mem = process.memoryUsage();
   return {
     ok: true, pid: process.pid, uptime_s: Math.round((Date.now() - startedAt) / 1000), started_at: new Date(startedAt).toISOString(),
     rss_mb: Math.round(mem.rss / 1e6), heap_mb: Math.round(mem.heapUsed / 1e6),
     loop: lagSnapshot(),
-    queues: { photos: extra.photoQueue, thumbs: thumbQueueDepth(), repair_running: counters.repairRunning, step: counters.bootStep },
-    scan: { running_items: extra.scanRunning, last: lastRun ?? null },
+    queues: { photos: extra.photoQueue, vinted_photos: extra.vintedPhotoQueue ?? 0, thumbs: thumbQueueDepth(), repair_running: counters.repairRunning, step: counters.bootStep },
+    scan: { running_items: extra.scanRunning, running_items_vinted: extra.vintedScanRunning ?? [], last: lastRun ?? null },
     mail: extra.mail, archive: extra.archive, backup: extra.backup,
     requests: { total: counters.requests, slow: counters.slowRequests },
   };

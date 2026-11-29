@@ -22,7 +22,7 @@ function chipsFor(path = '') {
   return [CHIP.parts, CHIP.acc, CHIP.broken, CHIP.want];
 }
 import { suggestExcludeWords } from './suggest.js';
-const FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'generation', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted', 'autopilot', 'extra_params', 'search_url'];
+const FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'generation', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted', 'autopilot', 'vinted_enabled', 'extra_params', 'search_url'];
 const fold = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l');
 const tokens = (s) => (s || '').split(/[,|]/).map((x) => x.trim()).filter(Boolean);
 
@@ -35,7 +35,7 @@ export async function viewWizard(ctx, itemId) {
   for (const l of kids.values()) l.sort((a, b) => b.count - a.count);
   const crumb = (id) => { const o = []; let c = byId.get(id); while (c) { o.unshift(c); c = byId.get(c.parentId); } return o; };
   const it = existing?.item;
-  const f = it ? Object.fromEntries(FIELDS.map((k) => [k, it[k] ?? null])) : { name: '', query: '', category_id: null, category_path: null, location: '', radius_km: null, condition: null, price_min: null, price_max: null, year_min: null, year_max: null, year_unknown_ok: 1, attr_filters: {}, attr_unknown_ok: 0, generation: null, require_terms: '', exclude_terms: '', max_pages: 4, enabled: 1, autopilot: 0, muted: 0, extra_params: null, search_url: null };
+  const f = it ? Object.fromEntries(FIELDS.map((k) => [k, it[k] ?? null])) : { name: '', query: '', category_id: null, category_path: null, location: '', radius_km: null, condition: null, price_min: null, price_max: null, year_min: null, year_max: null, year_unknown_ok: 1, attr_filters: {}, attr_unknown_ok: 0, generation: null, require_terms: '', exclude_terms: '', max_pages: 4, enabled: 1, autopilot: 0, muted: 0, vinted_enabled: 0, extra_params: null, search_url: null };
   try { f.attr_filters = typeof f.attr_filters === 'string' ? JSON.parse(f.attr_filters) : f.attr_filters || {}; } catch { f.attr_filters = {}; }
   if (it && !f.category_id && f.category_path) f.category_id = byPath.get(f.category_path)?.id ?? null;
   // "Tune this item" from the deck: open on Filters with Exclude focused, suggestions from the session's rejects, and return where the owner was after saving
@@ -45,7 +45,7 @@ export async function viewWizard(ctx, itemId) {
   let preview = null, previewKey = '', previewBusy = false, saving = false;
 
   const body = () => Object.fromEntries(FIELDS.map((k) => [k, f[k]]));
-  const key = () => JSON.stringify(FIELDS.filter((k) => !['name', 'enabled', 'muted', 'max_pages'].includes(k)).map((k) => f[k]));
+  const key = () => JSON.stringify(FIELDS.filter((k) => !['name', 'enabled', 'muted', 'max_pages', 'vinted_enabled'].includes(k)).map((k) => f[k]));
   const yearCap = () => { const p = f.category_path || ''; return (tree.caps?.year_prefixes || []).some((x) => p === x || p.startsWith(x + '/')); };
   const clearYearIfUnsupported = () => { if (!yearCap()) { f.year_min = null; f.year_max = null; } };
   /* OLX's own attributes of the chosen category (model, brand, body, fuel ...): the make of a car IS the category; the rest comes from OLX per category */
@@ -146,7 +146,8 @@ export async function viewWizard(ctx, itemId) {
       <div class="f full"><span style="display:block;margin-bottom:6px">Options</span>
         <label class="chk"><input type="checkbox" id="w-en" ${f.enabled ? 'checked' : ''}> Scan automatically</label>
         <label class="chk"><input type="checkbox" id="w-mute" ${f.muted ? 'checked' : ''}> Mute new-offer email alerts</label>
-        <label class="chk"><input type="checkbox" id="w-auto" ${f.autopilot ? 'checked' : ''}> 🤖 Autopilot: approve clear matches automatically</label><small class="muted">Off by default. Only clear matches (search words in the title, sensible price, year/model stated by OLX, no parts/accessory wording); everything uncertain waits for you. Needs a minimum price or 5 offers you approved yourself. Never the opening snapshot; at most 10 per scan, then it pauses.</small></div>
+        <label class="chk"><input type="checkbox" id="w-auto" ${f.autopilot ? 'checked' : ''}> 🤖 Autopilot: approve clear matches automatically</label><small class="muted">Off by default. Only clear matches (search words in the title, sensible price, year/model stated by OLX, no parts/accessory wording); everything uncertain waits for you. Needs a minimum price or 5 offers you approved yourself. Never the opening snapshot; at most 10 per scan, then it pauses.</small>
+        <label class="chk" style="margin-top:10px"><input type="checkbox" id="w-vinted" ${f.vinted_enabled ? 'checked' : ''}> Also search Vinted.pl</label><small class="muted">Same search words, price range and must-contain/exclude filters as above; Vinted's offers land in the same Pending/Approved list, tagged “Vinted”. Vinted has no category/make/model or year filters of its own, so those boxes apply to OLX only.</small></div>
     </div>`;
 
   const sPreview = () => {
@@ -236,7 +237,7 @@ export async function viewWizard(ctx, itemId) {
       on('#w-loc', 'input', (e) => { f.location = e.target.value; $('#w-rad').disabled = !f.location.trim(); if (!f.location.trim()) f.radius_km = null; });
       on('#w-rad', 'change', (e) => f.radius_km = num(e.target.value));
       on('#w-pages', 'input', (e) => f.max_pages = num(e.target.value) || 4);
-      on('#w-en', 'change', (e) => f.enabled = e.target.checked ? 1 : 0); on('#w-mute', 'change', (e) => f.muted = e.target.checked ? 1 : 0); on('#w-auto', 'change', (e) => f.autopilot = e.target.checked ? 1 : 0);
+      on('#w-en', 'change', (e) => f.enabled = e.target.checked ? 1 : 0); on('#w-mute', 'change', (e) => f.muted = e.target.checked ? 1 : 0); on('#w-auto', 'change', (e) => f.autopilot = e.target.checked ? 1 : 0); on('#w-vinted', 'change', (e) => f.vinted_enabled = e.target.checked ? 1 : 0);
       on('#w-cond', 'click', (e) => { const b = e.target.closest('[data-cond]'); if (!b) return; f.condition = b.dataset.cond || null; app.querySelectorAll('#w-cond button').forEach((x) => x.classList.toggle('on', x === b)); });
       if (tune && !tuneFocused) { tuneFocused = true; if (tune.focus === 'exclude') setTimeout(() => { const x = $('#w-exc'); if (x) { x.scrollIntoView({ block: 'center' }); x.focus({ preventScroll: true }); } }, 60); }
       on('#w-sugg', 'click', (e) => {

@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS items (
   scope_changed_at TEXT,
   baseline_at TEXT,
   created_at TEXT NOT NULL,
-  last_run_at TEXT
+  last_run_at TEXT,
+  vinted_enabled INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS offers (
   id TEXT PRIMARY KEY,               -- OLX ad id
@@ -60,7 +61,8 @@ CREATE TABLE IF NOT EXISTS offers (
   year INTEGER,
   year_source TEXT,
   first_seen TEXT NOT NULL,
-  last_seen TEXT NOT NULL
+  last_seen TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'olx'       -- which marketplace this offer came from ('olx' | 'vinted')
 );
 -- an offer can be found by several tracked items; approval is decided per item
 CREATE TABLE IF NOT EXISTS offer_items (
@@ -108,7 +110,8 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
   new_offers INTEGER NOT NULL DEFAULT 0,
   price_changes INTEGER NOT NULL DEFAULT 0,
   removed INTEGER NOT NULL DEFAULT 0,
-  message TEXT
+  message TEXT,
+  source TEXT NOT NULL DEFAULT 'olx'       -- which marketplace this run scanned ('olx' | 'vinted')
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 -- permanent local copy of every approved offer: originals, JSON snapshot, raw page; incomplete ones are retried with backoff
@@ -216,4 +219,8 @@ function migrate(db: DB) {
     db.exec('ALTER TABLE items ADD COLUMN baseline_at TEXT');
     db.exec(`UPDATE items SET baseline_at = (SELECT MIN(started_at) FROM scrape_runs r WHERE r.item_id = items.id AND r.status IN ('ok','partial') AND r.found > 0)`);
   }
+  if (!cols.includes('vinted_enabled')) db.exec('ALTER TABLE items ADD COLUMN vinted_enabled INTEGER NOT NULL DEFAULT 0');
+  if (!ocols.includes('source')) db.exec("ALTER TABLE offers ADD COLUMN source TEXT NOT NULL DEFAULT 'olx'");
+  const rcols = (db.prepare('PRAGMA table_info(scrape_runs)').all() as { name: string }[]).map((c) => c.name);
+  if (!rcols.includes('source')) db.exec("ALTER TABLE scrape_runs ADD COLUMN source TEXT NOT NULL DEFAULT 'olx'");
 }

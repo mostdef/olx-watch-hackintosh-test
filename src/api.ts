@@ -19,6 +19,8 @@ import { parseListingPage, smallPhotoUrl } from './olx/parse.ts';
 import { supportsYear, YEAR_PREFIXES } from './olx/capabilities.ts';
 import { OlxClient } from './olx/client.ts';
 import { scrapeItem, scrapeAll, isRunning, photoQueueSize, runningItems } from './scraper.ts';
+import { VintedClient } from './vinted/client.ts';
+import { scrapeItemVinted, scrapeAllVinted, isRunningVinted, runningVintedItems, vintedPhotoQueueSize } from './vinted/scraper.ts';
 import { scanActive, scanSession, scanStream } from './core/scanlog.ts';
 import { schedulerState } from './scheduler.ts';
 import { ensureThumb, THUMB_DIR } from './photos.ts';
@@ -46,11 +48,11 @@ const sinceFor = (r: string | undefined) => {
   return span == null ? null : Date.now() - span;
 };
 
-const ITEM_FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'generation', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted', 'autopilot'] as const;
+const ITEM_FIELDS = ['name', 'query', 'category_id', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'generation', 'extra_params', 'require_terms', 'exclude_terms', 'max_pages', 'enabled', 'muted', 'autopilot', 'vinted_enabled'] as const;
 // edits to these change *which offers belong to the item*
 const SCOPE_FIELDS = ['query', 'category_path', 'location', 'radius_km', 'condition', 'search_url', 'price_min', 'price_max', 'year_min', 'year_max', 'year_unknown_ok', 'attr_filters', 'attr_unknown_ok', 'extra_params', 'require_terms', 'exclude_terms'] as const;
 const clean = (k: string, v: any) => {
-  if (k === 'enabled' || k === 'muted' || k === 'autopilot') return v === true || v === 1 || v === '1' || (k !== 'autopilot' && !!v) ? 1 : 0;
+  if (k === 'enabled' || k === 'muted' || k === 'autopilot' || k === 'vinted_enabled') return v === true || v === 1 || v === '1' || (k !== 'autopilot' && k !== 'vinted_enabled' && !!v) ? 1 : 0;
   if (k === 'attr_filters') { const c = cleanAttrFilters(v); return c ? JSON.stringify(c) : null; }
   if (k === 'attr_unknown_ok') return v === 1 || v === true || v === '1' ? 1 : 0;
   if (k === 'generation') return typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) : null;
@@ -72,7 +74,7 @@ const offerRow = (r: any) => ({
   photos_local: undefined, photos_remote: undefined,
 });
 
-export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMailConfig(), push: PushDeps = { cfg: getPushConfig() }) {
+export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMailConfig(), push: PushDeps = { cfg: getPushConfig() }, vintedClient: VintedClient = new VintedClient()) {
   const app = new Hono();
   installTiming(app, db);   // real-device load telemetry + per-request log (first, so it sees every request)
 
@@ -107,7 +109,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   });
 
   // cheap liveness/health probe: no heavy DB work
-  app.get('/healthz', (c) => c.json(healthReport(db, { photoQueue: photoQueueSize(), mail: mailStatus(db, mailCfg), scanRunning: runningItems(), archive: archiveStats(db), backup: backupStatus(db) })));
+  app.get('/healthz', (c) => c.json(healthReport(db, { photoQueue: photoQueueSize(), vintedPhotoQueue: vintedPhotoQueueSize(), mail: mailStatus(db, mailCfg), scanRunning: runningItems(), vintedScanRunning: runningVintedItems(), archive: archiveStats(db), backup: backupStatus(db) })));
 
   const counts = (itemId: number) => {
     const rows = db.prepare(`SELECT status, removed_at IS NOT NULL AS gone, out_of_scope AS oos, COUNT(*) c FROM offer_items WHERE item_id=? GROUP BY 1,2,3`).all(itemId) as any[];
@@ -223,7 +225,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
       changed: '(chg_at IS NULL), chg_at DESC', year_desc: '(o.year IS NULL), o.year DESC', year_asc: '(o.year IS NULL), o.year ASC', title: 'o.title COLLATE NOCASE ASC' } as Record<string, string>)[asort as string] ?? 'MIN(oi.decided_at) DESC';
     const base = `FROM offers o JOIN offer_items oi ON oi.offer_id=o.id AND oi.status='approved' JOIN items i ON i.id=oi.item_id LEFT JOIN archive a ON a.offer_id=o.id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} GROUP BY o.id ${having.length ? 'HAVING ' + having.join(' AND ') : ''}`;
     const total = (db.prepare(`SELECT COUNT(*) c FROM (SELECT o.id ${base})`).get(...args) as any).c as number;
-    const rows = db.prepare(`SELECT o.id, o.title, o.currency, o.location, o.year, o.first_seen, o.last_seen, o.photos_local, o.photos_remote, a.status AS astatus, a.photos_saved, a.photos_total,
+    const rows = db.prepare(`SELECT o.id, o.title, o.currency, o.location, o.year, o.first_seen, o.last_seen, o.photos_local, o.photos_remote, o.source, a.status AS astatus, a.photos_saved, a.photos_total,
         group_concat(DISTINCT i.name) AS items, MAX(oi.removed_at) AS gone_at, SUM(oi.removed_at IS NULL) AS live_links, MIN(oi.decided_at) AS approved_at,
         (SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at DESC LIMIT 1) AS last_price,
         (SELECT price FROM price_history WHERE offer_id=o.id AND price IS NOT NULL ORDER BY observed_at ASC LIMIT 1) AS first_price,
@@ -337,7 +339,10 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     return { m };
   };
 
-  const queueScan = (id: number) => { scrapeItem(db, client, id).catch(() => {}); };
+  const queueScan = (id: number) => {
+    scrapeItem(db, client, id).catch(() => {});
+    if ((itemRow(id) as any)?.vinted_enabled) scrapeItemVinted(db, vintedClient, id).catch(() => {});
+  };
 
   // owner-defined item order (Dashboard drag & drop): replace the whole order / go back to the standard order
   app.post('/api/items/order', async (c) => {
@@ -371,6 +376,8 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const changed = SCOPE_FIELDS.some((k) => (old[k] ?? null) !== (vm[k] ?? null));
     let flagged = 0;
     if (changed) { flagged = flagOutOfScope(db, id, nowIso(), scopeReason); queueScan(id); }
+    // turning Vinted on for an already-tracked item: its own opening pass, same as a freshly created item would get
+    else if (keys.includes('vinted_enabled') && vm.vinted_enabled && !old.vinted_enabled) scrapeItemVinted(db, vintedClient, id).catch(() => {});
     return c.json({ ok: true, scope_changed: changed, flagged });
   });
 
@@ -492,7 +499,7 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
     const median = sort === 'discount' ? itemSeries(db, id, Date.now() - 30 * 864e5).series.filter((p) => p.median != null).at(-1)?.median ?? null : null;
     const extra = sort === 'changed' ? `${CHG_AT} AS chg_at,` : sort === 'discount' ? (median ? `CASE WHEN o.price IS NOT NULL THEN (o.price - ${Number(median)}) * 1.0 / ${Number(median)} END AS disc,` : 'NULL AS disc,') : '';
     const total = (db.prepare(`SELECT COUNT(*) c FROM offer_items oi WHERE ${itemCond} ${where}`).get(...args) as any).c as number;
-    const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.category_id, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen,
+    const sql = `SELECT o.id, o.title, o.price, o.currency, o.price_label, o.location, o.seller_type, o.year, o.year_source, o.category_id, o.url, o.photos_local, o.photos_remote, o.olx_created_at, o.first_seen, o.source,
         ${extra}
         ${deck ? 'substr(o.description,1,260) AS desc,' : ''}
         oi.item_id, (SELECT name FROM items WHERE id=oi.item_id) AS item_name, oi.status, oi.auto, oi.removed_at, oi.out_of_scope, oi.moved_from, (SELECT name FROM items WHERE id=oi.moved_from) AS moved_from_name, oi.first_seen AS item_first_seen,
@@ -574,14 +581,15 @@ export function createApp(db: DB, client: OlxClient, mailCfg: MailConfig = getMa
   let bg: Promise<unknown> | null = null;
   app.post('/api/scrape', (c) => {
     if (bg || scanActive()) return c.json({ started: false, reason: 'a scrape is already running' }, 409);
-    bg = scrapeAll(db, client).catch(() => {}).finally(() => { bg = null; });
+    bg = Promise.all([scrapeAll(db, client), scrapeAllVinted(db, vintedClient)]).catch(() => {}).finally(() => { bg = null; });
     return c.json({ started: true }, 202);
   });
   app.post('/api/items/:id/scrape', (c) => {
     const id = Number(c.req.param('id'));
-    if (!itemRow(id)) return c.json({ error: 'not found' }, 404);
-    if (isRunning(id)) return c.json({ started: false, reason: 'already running' }, 409);
+    const it = itemRow(id); if (!it) return c.json({ error: 'not found' }, 404);
+    if (isRunning(id) || isRunningVinted(id)) return c.json({ started: false, reason: 'already running' }, 409);
     scrapeItem(db, client, id).catch(() => {});
+    if (it.vinted_enabled) scrapeItemVinted(db, vintedClient, id).catch(() => {});
     return c.json({ started: true }, 202);
   });
 

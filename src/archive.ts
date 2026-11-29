@@ -11,7 +11,11 @@ import { ARCHIVE_DIR, PHOTO_DIR, nowIso, type DB } from './db.ts';
 import { isImageBuffer, isImageFile } from './photos.ts';
 import type { OlxClient } from './olx/client.ts';
 import { BlockedError } from './olx/client.ts';
+import type { VintedClient } from './vinted/client.ts';
 import { log } from './log.ts';
+
+/** Shape both OlxClient and VintedClient satisfy; lets archiveOffer pick the client matching the offer's source. */
+interface ArchiveHttpClient { getBinary(url: string): Promise<{ data: Buffer; type: string }>; getHtml(url: string, opts?: { useCache?: boolean }): Promise<{ html: string; cached: boolean }> }
 
 const BACKOFF_MIN = [5, 30, 120, 360, 1440];
 export const archiveDir = (offerId: string) => `${ARCHIVE_DIR}/${offerId}`;
@@ -71,11 +75,14 @@ export const archivedPhotos = (offerId: string): string[] => {
 };
 const findPhoto = (offerId: string, i: number) => archivedPhotos(offerId).find((f) => parseInt(f) === i);
 
-/** One archive pass for one offer. Never throws; returns the resulting row state. */
-export async function archiveOffer(db: DB, client: OlxClient, offerId: string, now = new Date()) {
-  const o = db.prepare('SELECT id, url, photos_remote FROM offers WHERE id=?').get(offerId) as any;
+/** One archive pass for one offer. Never throws; returns the resulting row state.
+ *  `vinted`, if given, handles offers whose source is 'vinted' (its own client/rate-limit/UA); everything else
+ *  (and any Vinted offer when it is omitted) uses `client`, same as before this existed. */
+export async function archiveOffer(db: DB, client: OlxClient, offerId: string, now = new Date(), vinted?: VintedClient) {
+  const o = db.prepare('SELECT id, url, photos_remote, source FROM offers WHERE id=?').get(offerId) as any;
   const row = db.prepare('SELECT * FROM archive WHERE offer_id=?').get(offerId) as any;
   if (!o || !row) return null;
+  const http: ArchiveHttpClient = o.source === 'vinted' && vinted ? vinted : client;
   const errors: string[] = []; let blocked = false;
   const remote: string[] = JSON.parse(o.photos_remote || '[]');
   let jsonOk = 0; try { jsonOk = writeSnapshot(db, offerId) ? 1 : 0; } catch (e) { errors.push('json: ' + (e as Error).message); }
@@ -85,7 +92,7 @@ export async function archiveOffer(db: DB, client: OlxClient, offerId: string, n
     if (findPhoto(offerId, i)) { saved++; continue; }
     if (blocked) continue;
     try {
-      const { data, type } = await client.getBinary(originalUrl(remote[i]));
+      const { data, type } = await http.getBinary(originalUrl(remote[i]));
       if (!type.startsWith('image/') || !isImageBuffer(data)) throw new Error('not an image');
       atomicWrite(`${archiveDir(offerId)}/photos/${i}.${extOf(type)}`, data); saved++;
     } catch (e) {
@@ -100,7 +107,7 @@ export async function archiveOffer(db: DB, client: OlxClient, offerId: string, n
   let html = row.html_state as string | null;
   if (!html && !existsSync(`${archiveDir(offerId)}/page.html.gz`) && !blocked) {
     try {
-      const { html: page } = await client.getHtml(o.url, { useCache: false });
+      const { html: page } = await http.getHtml(o.url, { useCache: false });
       mkdirSync(archiveDir(offerId), { recursive: true });
       const tmp = `${archiveDir(offerId)}/page.html.gz.tmp`; await pipeline(async function* () { yield Buffer.from(page); }, createGzip({ level: 9 }), createWriteStream(tmp)); renameSync(tmp, `${archiveDir(offerId)}/page.html.gz`); html = 'saved';
     } catch (e) { const m = (e as Error).message; if (/HTTP (404|410)/.test(m)) html = 'gone'; else { if (e instanceof BlockedError) blocked = true; errors.push('page: ' + m); } }
@@ -116,14 +123,14 @@ export async function archiveOffer(db: DB, client: OlxClient, offerId: string, n
 
 let worker: Promise<void> | null = null;
 /** Process every due, unfinished archive row sequentially (polite pacing comes from the client). */
-export function runArchiveWorker(db: DB, client: OlxClient, now = () => new Date()) {
+export function runArchiveWorker(db: DB, client: OlxClient, now = () => new Date(), vinted?: VintedClient) {
   if (worker) return worker;
   worker = (async () => {
     for (let guard = 0; guard < 500; guard++) {
       const t = now().toISOString();
       const due = db.prepare(`SELECT offer_id FROM archive WHERE status!='complete' AND (next_try IS NULL OR next_try<=?) ORDER BY created_at LIMIT 1`).get(t) as any;
       if (!due) break;
-      const r = await archiveOffer(db, client, due.offer_id, now());
+      const r = await archiveOffer(db, client, due.offer_id, now(), vinted);
       if (r?.blocked) break;           // do not hammer a server that said no; the backoff schedule retries later
       await new Promise((res) => setImmediate(res));
     }

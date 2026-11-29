@@ -1,5 +1,6 @@
 import { lineChart, boxPlot } from './chart.js';
 import { createQueue } from './queue.js';
+import { writeRequest } from './writes.js';
 import { suggestListName, categoryOf } from './suggest.js';
 import { makeSortable } from './drag.js';
 import { attachSheetDrag } from './sheetdrag.js';
@@ -39,16 +40,18 @@ const store = {
 };
 let range = store.get('range', '30d');
 
-/* ---- decisions: instant in the UI, posted in the background in order (persisted, retried, never lost) ---- */
+/* ---- decisions: instant in the UI, posted in the background in order (persisted, retried, never lost) ----
+   What a write entry turns into (path/body, and which HTTP statuses mean "never retry") lives in writes.js, kept pure and unit-tested
+   on its own: that dispatch is exactly the part most likely to grow a new kind, and the part that silently drops everything when a
+   kind is missing (a shape writeRequest() does not recognize throws instead — it stays visible and keeps retrying, it is never dropped). */
+let lastDropped = 0;
 const queue = createQueue({
   storage: (() => { try { localStorage.setItem('olxw.t', '1'); return localStorage; } catch { const m = {}; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => { m[k] = v; } }; } })(),
   post: async (d) => {
-    if (d.kind === 'order') {   // owner's item order: whole list, last write wins (the queue supplies the retry/backoff; the deadline keeps a stalled post from blocking it)
-      const { r } = await tfetch('/api/items/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: d.ids }) }, API_CFG.write);
-      if (r.status === 400 || r.status === 404) throw Object.assign(new Error('order no longer valid'), { final: true }); if (!r.ok) throw new Error('HTTP ' + r.status); DC.markDirty(); return;
-    }
-    const { r } = await tfetch(`/api/items/${d.itemId}/offers/${d.oid}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: d.status }) }, API_CFG.write);   // a stalled POST must not block the queue forever: it times out and is retried
-    if (r.status === 404 || r.status === 400) throw Object.assign(new Error('offer no longer in this item'), { final: true });
+    const w = writeRequest(d);
+    if (!w) { console.error('queue: unrecognized entry', d); throw new Error('unrecognized change: ' + (d.kind || 'decision')); }   // a client bug, not a server one: must not be mistaken for "offer gone"
+    const { r } = await tfetch('/api' + w.path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(w.body) }, API_CFG.write);   // a stalled POST must not block the queue forever: it times out and is retried
+    if (w.final?.(r.status)) throw Object.assign(new Error('no longer valid — skipped'), { final: true });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     DC.markDirty();   // it landed after any read that was in flight: those answers predate it
   },
@@ -57,16 +60,32 @@ const queue = createQueue({
     if (!st.pending) { el?.remove(); if (st.sent) { refreshBadge(); warmCache(); } return; }
     if (!el) { el = document.createElement('button'); el.id = 'syncpill'; el.type = 'button'; el.onclick = () => queue.retryNow(); document.body.append(el); }
     el.className = st.failing ? 'bad' : ''; el.textContent = st.failing ? `⚠ ${st.pending} waiting for connection — tap to retry` : `⟳ ${st.pending} syncing`;
+    if (st.dropped > lastDropped) toast(`${st.dropped - lastDropped} change${st.dropped - lastDropped > 1 ? 's' : ''} could not be saved (${st.lastError || 'no longer valid'}) — reload to see the current state`, true);   // a write the server refused for good must never vanish silently
+    lastDropped = st.dropped;
   },
 });
 { const enq = queue.enqueue; queue.enqueue = (d) => { DC.markDirty(); return enq(d); }; }
+/* Connectivity recovery: a Tailscale path switch (direct ↔ DERP relay) or a cellular handoff never fires the browser's
+   online/offline events — the interface itself never goes down — so the keepalive ping below doubles as the real reachability
+   probe. Coming back from "down" (or an explicit 'online' event) flushes the write queue right away instead of waiting out
+   its backoff, retries whatever read just failed instead of leaving a "Couldn't update" pill frozen until the user notices,
+   and lets any open view retry its own failed load (onReconnect, cleared on route change — same lifecycle as onLeave below). */
+let stalePillRetry = null, reconnectFns = [];
+const onReconnect = (fn) => { reconnectFns.push(fn); return () => { reconnectFns = reconnectFns.filter((f) => f !== fn); }; };
+function notifyReconnect() {
+  queue.retryNow();
+  if (app.dataset.stale === 'failed' && stalePillRetry) stalePillRetry();
+  refreshBadge();
+  for (const fn of reconnectFns.slice()) { try { fn(); } catch { /* a view's own retry failing must not break the others */ } }
+}
 /* Keep the path to the Mac awake while the app is on screen: after ~a minute of silence the tunnel falls back to the relay and the WireGuard session
    is dropped, and the next request pays seconds for the wake-up. One tiny request every 25 s while visible, and one at once when the app comes
    back to the foreground (so the wake-up starts before the first tap). Never while hidden. */
-{ let ka = null; const ping = () => { if (!document.hidden) tfetch('/api/diag/ping', { cache: 'no-store' }, 8000, true).catch(() => {}); };
+{ let ka = null, reachable = true;
+  const ping = () => { if (document.hidden) return; tfetch('/api/diag/ping', { cache: 'no-store' }, 8000, true).then(() => { if (!reachable) notifyReconnect(); reachable = true; }, () => { reachable = false; }); };
   const start = () => { ka ??= setInterval(ping, 25000); }, stop = () => { clearInterval(ka); ka = null; };
   document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else { ping(); start(); } }); if (!document.hidden) start(); }
-addEventListener('online', () => queue.retryNow()); document.addEventListener('visibilitychange', () => { if (!document.hidden) queue.resume(); });
+addEventListener('online', notifyReconnect); document.addEventListener('visibilitychange', () => { if (!document.hidden) queue.resume(); });
 const bumpCounts = (c, fromTab, to) => {
   if (fromTab === 'auto' && c.active_approved > 0) c.active_approved--; const dec = { pending: 'pending', approved: 'active_approved', auto: 'auto', rejected: 'rejected', removed: 'removed', scope: 'out_of_scope' }[fromTab]; if (dec && c[dec] > 0) c[dec]--;
   if (to === 'approved') c.active_approved++; else if (to === 'pending') c.pending++; else if (to === 'rejected') c.rejected++;
@@ -333,7 +352,7 @@ function setupPull() {
     document.addEventListener('touchmove', onMove, { passive: false }); document.addEventListener('touchend', onEnd); document.addEventListener('touchcancel', onEnd);
   }, { passive: true });
 }
-const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; scrollOff?.(); scrollOff = null; closeSheet(); closeScanPanel(); refresher = null; while (leaveFns.length) { try { leaveFns.pop()(); } catch { /* ignore */ } } };
+const cleanup = () => { charts.forEach((c) => c.destroy()); charts = []; clearTimeout(poll); poll = null; scrollOff?.(); scrollOff = null; closeSheet(); closeScanPanel(); refresher = null; reconnectFns = []; while (leaveFns.length) { try { leaveFns.pop()(); } catch { /* ignore */ } } };
 
 /* ---------- shell: status + banner ---------- */
 async function refreshShell(overview) {
@@ -435,7 +454,7 @@ async function viewDashboard() {
     cardsEl.addEventListener('click', (e) => { const tl = e.target.closest('a[href^="#/item/"]'); if (tl && !e.defaultPrevented && !cardsEl.classList.contains('ord-edit')) dashVisit.set(+tl.getAttribute('href').split('/')[2]); const b = e.target.closest('.ord-up, .ord-dn'); if (!b) return; const c = b.closest('[data-id]'); sortable.move(+c.dataset.id, b.classList.contains('ord-up') ? -1 : 1); b.focus?.(); });
     cardsEl.addEventListener('keydown', (e) => { const h = e.target.closest('.ord-h'); if (!h || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return; e.preventDefault(); sortable.move(+h.closest('[data-id]').dataset.id, e.key === 'ArrowUp' ? -1 : 1); h.focus(); });
     $('#ord-edit').onclick = () => { ordEdit = !ordEdit; sortable.setEdit(ordEdit); $('#ord-edit').textContent = ordEdit ? 'Done' : 'Edit order'; $('#ord-edit').setAttribute('aria-pressed', String(ordEdit)); };
-    $('#ord-reset').onclick = async () => { try { await queue.drained(8000).catch(() => {}); await api('/items/order/reset', { method: 'POST', body: {} }); toast('Order reset to the standard order'); load(); } catch (er) { toast(er.message, true); } };
+    $('#ord-reset').onclick = async () => { queue.enqueue({ kind: 'order-reset' }); toast('Order reset to the standard order'); await queue.drained(8000).catch(() => toast('Still syncing — it will finish in the background', true)); load(); };
     $('#range').onclick = (e) => { const r = e.target.dataset.r; if (!r) return; range = r; store.set('range', r); load(); };
     // inline scan log right under the button: appears by itself whenever a scan runs (started here, on a schedule, or from an item page)
     dashScanEnd = () => { if (/^#?\/?$/.test(location.hash)) load().catch(() => {}); };
@@ -475,7 +494,7 @@ const autoBar = (it) => `<div class="panel autobar" id="autobar"><div class="row
 function wireAutoBar(it, reload) {
   const bar = $('#autobar'); if (!bar) return;
   $('#ap-toggle').onclick = async (e) => { e.target.disabled = true; try { await api(`/items/${it.id}`, { method: 'PATCH', body: { autopilot: it.autopilot ? 0 : 1 } }); toast(it.autopilot ? 'Autopilot off' : 'Autopilot on — applies to new offers from the next scan'); await reload(); } catch (er) { toast(er.message, true); e.target.disabled = false; } };
-  const res = $('#ap-resume'); if (res) res.onclick = async () => { try { await api(`/items/${it.id}/autopilot/resume`, { method: 'POST', body: {} }); toast('Autopilot resumed'); await reload(); } catch (er) { toast(er.message, true); } };
+  const res = $('#ap-resume'); if (res) res.onclick = async () => { queue.enqueue({ kind: 'autopilot-resume', itemId: it.id }); toast('Autopilot resumed'); await queue.drained(8000).catch(() => toast('Still syncing — it will finish in the background', true)); await reload(); };
   $('#ap-log').onclick = async () => {
     const sh = openSheet(`Autopilot log<small>${esc(it.name)}</small>`, '<div class="skeleton" style="height:140px"></div>');
     try {
@@ -496,7 +515,7 @@ function wireAutoBar(it, reload) {
         e.target.disabled = true;
         try {
           const r = await api(`/items/${it.id}/autopilot/backlog`, { method: 'POST', body: { ids: b.offers.map((o) => o.id) } }); closeSheet();
-          toast(`${r.ids.length} approved by autopilot`, false, { label: 'Undo', fn: async () => { await api(`/items/${it.id}/decisions`, { method: 'POST', body: { ids: r.ids, status: 'pending' } }); toast('Back to pending'); await reload(); refreshBadge(); } });
+          toast(`${r.ids.length} approved by autopilot`, false, { label: 'Undo', fn: async () => { queue.enqueue({ kind: 'bulk', itemId: it.id, ids: r.ids, status: 'pending' }); toast('Back to pending — syncing'); await reload(); refreshBadge(); } });
           await reload(); refreshBadge();
         } catch (er) { toast(er.message, true); e.target.disabled = false; }
       };
@@ -567,7 +586,7 @@ async function viewItem(id, tab) {
     $('#tabs').onclick = (e) => { const t = e.target.closest('[data-t]')?.dataset.t; if (t) { store.set('tab', t); history.replaceState(null, '', `#/item/${id}/${t}`); viewRoute(); } };
     $('#scan').onclick = (e) => startScan(e.currentTarget, `/items/${id}/scrape`, `Scan · ${it.name}`, () => { if (location.hash.startsWith(`#/item/${id}`)) load().catch(() => {}); });
     $('#edit').onclick = () => { location.hash = `#/item/${id}/edit`; };
-    $('#rejall')?.addEventListener('click', async () => { if (!confirm(`Reject all ${offers.length} pending offers for ${it.name}? You can restore them from the Rejected tab.`)) return; await api(`/items/${id}/decisions`, { method: 'POST', body: { ids: offers.map((o) => o.id), status: 'rejected' } }); toast('Rejected ' + offers.length); load(); });
+    $('#rejall')?.addEventListener('click', () => { if (!confirm(`Reject all ${offers.length} pending offers for ${it.name}? You can restore them from the Rejected tab.`)) return; queue.enqueue({ kind: 'bulk', itemId: id, ids: offers.map((o) => o.id), status: 'rejected' }); toast('Rejected ' + offers.length); load(); });
     // merged sticky header: compact bar slides in once the big title has scrolled away (no layout jump: it is fixed)
     const bar = $('#ctx'), title = $('#itemtitle'); let io = null;
     if (bar && title && window.IntersectionObserver) { const h = (document.querySelector('header.top')?.offsetHeight || 52); io = new IntersectionObserver(([en]) => bar.classList.toggle('on', !en.isIntersecting && en.boundingClientRect.top < h), { rootMargin: `-${h + 4}px 0px 0px 0px` }); io.observe(title); onLeave(() => io.disconnect()); } else bar?.classList.add('on');
@@ -807,7 +826,9 @@ async function viewArchive() {
     $('#arc-grid').innerHTML = list.length ? list.map(card).join('') + (list.length < total ? `<div style="grid-column:1/-1;text-align:center"><button class="btn" id="arc-more">Show more <span class="muted">(${total - list.length} left)</span></button></div>` : '') : '<div class="empty-state" style="grid-column:1/-1">Nothing here yet. Approve offers and they are saved here permanently.</div>';
     $('#arc-n').textContent = `${total} offer${total === 1 ? '' : 's'}`;
   };
-  const load = async (more = false) => { if (busy) return; busy = true; try { const r = await apiList(q(more ? list.length : 0)); list = more ? list.concat(r.list) : r.list; total = r.total; draw(); } catch (e) { toast(e.message, true); } busy = false; };
+  let failed = false;
+  const load = async (more = false) => { if (busy) return; busy = true; try { const r = await apiList(q(more ? list.length : 0)); list = more ? list.concat(r.list) : r.list; total = r.total; failed = false; draw(); } catch (e) { failed = true; toast(e.message, true); } busy = false; };
+  onLeave(onReconnect(() => { if (failed && !busy) load(); }));   // "Show more" (or the current filter) failing on a blip must not need the owner to notice and tap it again
   app.innerHTML = `<div class="stack fade"><div class="row between"><div><h1>Archive</h1><div class="muted">${st.approved} approved · ${st.complete} saved copies on this Mac (kept forever${st.archived > st.approved ? `, incl. ${st.archived - st.approved} from offers you un-approved later` : ''})${st.incomplete ? ` · <span style="color:var(--amber)">${st.incomplete} still saving</span>` : ''} · showing <span id="arc-n"></span></div></div></div>
     <div class="arcbar"><input id="arc-q" type="search" placeholder="Search title, description, place…"><select id="arc-item"><option value="">All items</option>${items.map((i) => `<option value="${i.id}" ${String(i.id) === f.item ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select>
       ${sortBtn(f.sort, 'arc-sort')}
@@ -977,20 +998,15 @@ syncHeaderHeight(); addEventListener('resize', syncHeaderHeight);
 let routeSeq = 0, swapWith = null, lastUsed = [];
 const refetch = (k) => (k.startsWith('L:') ? apiList(k.slice(2), { live: true, bg: true, raw: true }) : api(k, { live: true, bg: true, raw: true }));
 /** The pill that says the screen shows saved data: updating… / couldn't update (Retry) / newer data available (Update). */
-let pillRetry = null;   // the failed pill's own retry, so a reconnect can clear it without the owner having to find and tap it
 function stalePill(state, since, onTap, err) {
   let el = document.getElementById('stalepill');
-  pillRetry = state === 'failed' ? onTap : null;
-  if (!state) { el?.remove(); delete app.dataset.stale; return; }
+  if (!state) { el?.remove(); delete app.dataset.stale; stalePillRetry = null; return; }
   if (!el) { el = document.createElement('button'); el.type = 'button'; el.id = 'stalepill'; document.body.append(el); }
   app.dataset.stale = state; el.className = state; el.onclick = onTap || null; el.disabled = !onTap;
+  stalePillRetry = state === 'failed' ? onTap : null;   // so a connectivity-recovery signal (ping/online) can tap "Retry" on the owner's behalf
   const age = since ? ago(new Date(since).toISOString()).replace('just now', 'a moment ago') : '';
   el.textContent = state === 'updating' ? 'Updating…' : state === 'newer' ? 'New data — tap to update' : `${err && err.kind !== 'offline' ? `Couldn’t update (${errKind(err)})` : 'No connection to your Mac'} — saved ${age} · Retry`;
 }
-// A "couldn't update" pill otherwise sits until the owner notices and taps it (unlike queued decisions, which already retry themselves):
-// the same reconnect signals that wake the decision queue also retry whatever read just failed, so the banner can clear itself.
-addEventListener('online', () => pillRetry?.());
-document.addEventListener('visibilitychange', () => { if (!document.hidden) pillRetry?.(); });
 /** After a view was painted from saved data: fetch the same reads live (in parallel), then redraw only if something changed. */
 async function revalidate(used, seq) {
   const since = Math.min(...[...used.values()].map((h) => h.t)), started = Date.now(); let touched = false; const off = new AbortController();
@@ -1017,7 +1033,7 @@ function runView(a, b, c) {
   if (a === 'item' && b) return viewItem(+b, c);
   if (a === 'offer' && b) return viewOffer(b);
   if (a === 'inbox' && b === 'deck' && !/^\d+$/.test(c ?? '')) { location.replace('#/inbox'); return; }   // the old "All categories" deck is gone: back to the category grid
-  if (a === 'inbox' && b === 'deck') return viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, store, ago, refreshBadge, openJump, sorts, openSortSheet }, c || 'all');
+  if (a === 'inbox' && b === 'deck') return viewDeckLazy({ app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending: () => lastPending, onLeave, onReconnect, store, ago, refreshBadge, openJump, sorts, openSortSheet }, c || 'all');
   if (a === 'inbox') return viewInbox();
   if (a === 'archive') return viewArchive();
   if (a === 'settings') return viewSettings();

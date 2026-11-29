@@ -121,4 +121,6 @@ test('merge with the optimistic queue: unsent decisions keep decided cards out o
   assert.deepEqual(mergeWithQueue(list, 'approved', 1, [{ itemId: 1, oid: 'a', status: 'approved' }]).length, 3, 'already in the approved view');
   assert.deepEqual(mergeWithQueue(list, 'pending', 1, [{ kind: 'bulk', itemId: 1, ids: ['a', 'c'], status: 'rejected' }]).map((o: any) => o.id), ['b']);
   assert.equal(mergeWithQueue(list, 'pending', 1, []), list);
+  // a queue kind with no offer (order, order-reset, autopilot-resume, …) carries an itemId but no oid: must never be mistaken for a decided offer
+  assert.equal(mergeWithQueue(list, 'pending', 1, [{ kind: 'autopilot-resume', itemId: 1 }]).length, 3, 'itemId-only entry (no oid) touches nothing');
 });

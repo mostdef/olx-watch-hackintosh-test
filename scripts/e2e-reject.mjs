@@ -145,12 +145,23 @@ await step('Deck: keyboard arrows decide; tapping the photo opens the viewer; ed
   const c1 = await ev(`document.querySelector('.dcard.d0').dataset.oid`); const g = await geo('.dcard.d0 .din'); await swipe(5, g.y + 40, 300, g.y + 40); await sleep(900); const c1b = await ev(`document.querySelector('.dcard.d0').dataset.oid`);
   const p = await geo('.dcard.d0 .dph'); await tap('.dcard.d0 .dph'); await sleep(600); const viewer = await ev(`!!document.getElementById('viewer')`); if (viewer) await ev(`document.querySelector('#viewer [data-x]').click(); 1`);
   return s0 === 'rejected' && c1 === c1b && (viewer || (await ev(`!document.querySelector('.dcard.d0 .dimg')`))) ? 'ok' : `FAIL left=${s0} edgeIgnored=${c1 === c1b} viewer=${viewer}`; });
-await step('Deck: bulk reject by year unknown / price with one undo', async () => {
+await step('Deck: bulk reject by price — confirm actually rejects server-side, and undo restores all of them', async () => {
+  // this is the exact path that used to vanish silently: deck.js enqueues {kind:'bulk',...} but nothing dispatched that kind, so the
+  // POST went to .../offers/undefined/decision -> 404 -> treated as "offer gone" -> dropped, never applied, never surfaced. The sheet
+  // still said "Rejected N" and closed, so a quick smoke test (open sheet, click filter, read the preview text) never caught it.
+  // "pricier than 1 zł" matches virtually every real, priced pending offer — unlike "no price" / "year unknown", which depend on the fixture.
+  const pv = await api(`/items/${D.id}/bulk-preview?price_gt=1`);
   await ev(`document.getElementById('dtools').click()`); await sleep(500);
-  const n = await ev(`(()=>{const b=document.querySelector('[data-bulk="no_price=1"]'); if(!b) return -1; b.click(); return 1})()`); await sleep(900);
+  const n = await ev(`(()=>{const inp=document.getElementById('b-gt'); const b=document.querySelector('[data-bulk="gt"]'); if(!inp||!b) return -1; inp.value='1'; inp.dispatchEvent(new Event('input',{bubbles:true})); b.click(); return 1})()`); await sleep(900);
   const txt = await ev(`document.getElementById('bconfirm')?.innerText||''`);
-  await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`); await sleep(300);
-  return n === 1 && /match|Nothing/.test(txt) ? txt.replace(/\n/g, ' ').slice(0, 60) : `FAIL ${n} ${txt}`; });
+  if (n !== 1) { await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`); return `FAIL ${n} ${txt}`; }
+  if (!pv.count) { await ev(`document.querySelector('#sheet [data-close]')?.click(); 1`); await sleep(300); return `skip: nothing matched (${txt.replace(/\n/g, ' ')})`; }
+  await ev(`document.querySelector('#bconfirm [data-go]')?.click(); 1`);
+  let rejected = false; for (let i = 0; i < 20 && !rejected; i++) { await sleep(300); rejected = (await Promise.all(pv.ids.map((id) => status(D.id, id)))).every((s) => s === 'rejected'); }
+  if (!rejected) return `FAIL not all ${pv.count} offers were rejected server-side after confirming`;
+  await tap('[data-act=undo]');
+  let pending = false; for (let i = 0; i < 20 && !pending; i++) { await sleep(300); pending = (await Promise.all(pv.ids.map((id) => status(D.id, id)))).every((s) => s === 'pending'); }
+  return pending ? `${pv.count} rejected and undone, confirmed server-side` : `FAIL undo did not restore all ${pv.count} offers to pending`; });
 
 await step('Pull-to-refresh: a downward drag at the top of the Inbox refetches in place (no reload); not inside the deck', async () => {
   await goto('#/inbox'); await sleep(900); await ev(`window.__marker = 1; window.__fetches = 0; const f = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/inbox')) window.__fetches++; return f(...a); }; 1`);

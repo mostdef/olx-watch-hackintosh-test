@@ -4,21 +4,23 @@ import { createArbiter, stamp, photoWindow, prefetchIndex, clampIndex, DEFAULTS 
 import { photoSrc, photoCount } from './photos.js';
 
 export async function viewDeck(ctx, which) {
-  const { app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending, onLeave, store, ago, refreshBadge, sorts, openSortSheet } = ctx;
+  const { app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending, onLeave, onReconnect, store, ago, refreshBadge, sorts, openSortSheet } = ctx;
   const itemId = +which;
   const cfg = { ...DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('olxw.deckcfg') || '{}'); } catch { return {}; } })() };
   const sortScope = `item.${which}.pending`;   // same scope as the item's Pending tab: one choice, always in sync
   let sort = normalizeSort(sorts.get(sortScope) ?? 'new', { yearCap: true, itemOnly: true });
-  const st = { offers: [], seen: new Set(), idx: 0, total: 0, loading: false, exhausted: false, median: null, name: '', yearCap: false, hist: [], sess: { approved: 0, rejected: 0, moved: 0 }, rejTitles: [], apprTitles: [] };
+  const BACKOFF = [1500, 4000, 10000, 30000];   // same shape as the decision queue's: a blip stays quiet, a real outage does not hammer the Mac with requests + toasts
+  const st = { offers: [], seen: new Set(), idx: 0, total: 0, loading: false, exhausted: false, median: null, name: '', yearCap: false, hist: [], sess: { approved: 0, rejected: 0, moved: 0 }, rejTitles: [], apprTitles: [], fails: 0, backoffUntil: 0 };
   try { const r = JSON.parse(sessionStorage.getItem('olxw.decksess') || 'null'); if (r && r.itemId === itemId && Date.now() - r.at < 30 * 60e3) { Object.assign(st.sess, r.sess); st.rejTitles = r.rej || []; st.apprTitles = r.appr || []; } sessionStorage.removeItem('olxw.decksess'); } catch { /* optional */ }   // coming back from "Tune this item": the session counters and titles continue
-  let top = null, preload = null, alive = true, viewer = null;
+  let top = null, preload = null, alive = true, viewer = null, retryTimer = null;
   document.body.classList.add('deck-open');
-  onLeave(() => { alive = false; document.body.classList.remove('deck-open'); document.removeEventListener('keydown', onKey); preload && (preload.src = ''); viewer?.close(); });
+  onLeave(() => { alive = false; document.body.classList.remove('deck-open'); document.removeEventListener('keydown', onKey); clearTimeout(retryTimer); preload && (preload.src = ''); viewer?.close(); });
+  onLeave(onReconnect(() => { if (st.fails && !st.loading) { st.backoffUntil = 0; clearTimeout(retryTimer); load().then(render); } }));   // a Tailscale blip clears itself instead of waiting out the backoff
 
   async function load(reset = false) {
     if (st.loading) return; st.loading = true;
     try {
-      if (reset) { st.offers = []; st.seen = new Set(); st.idx = 0; st.exhausted = false; }
+      if (reset) { st.offers = []; st.seen = new Set(); st.idx = 0; st.exhausted = false; st.fails = 0; st.backoffUntil = 0; }
       const limit = Math.min(500, st.seen.size + (reset ? 40 : 40));
       const d = await api(`/items/${itemId}/deck?sort=${sort}&limit=${limit}`, { fresh: reset });
       st.name = d.item?.name ?? st.name; st.median = d.median; st.yearCap = !!d.item?.year_cap; st.total = d.total;
@@ -27,7 +29,11 @@ export async function viewDeck(ctx, which) {
       let added = 0;
       for (const o of d.offers) { const k = `${o.item_id ?? itemId}:${o.id}`; if (st.seen.has(k) || mine.has(k) || bulkIds.has(k)) continue; st.seen.add(k); st.offers.push(o); added++; }
       if (!added || d.offers.length >= d.total) st.exhausted = true;
-    } catch (e) { toast(e.offline ? 'Can’t reach your Mac — decisions you make are queued' : e.message, true); }
+      st.fails = 0; st.backoffUntil = 0;
+    } catch (e) {
+      st.fails++; st.backoffUntil = Date.now() + BACKOFF[Math.min(st.fails - 1, BACKOFF.length - 1)];
+      if (st.fails === 1) toast(e.offline ? 'Can’t reach your Mac — decisions you make are queued' : e.message, true);   // repeated automatic retries must not spam a toast every time
+    }
     st.loading = false;
   }
   const left = () => Math.max(0, st.offers.length - st.idx + (st.exhausted ? 0 : Math.max(0, st.total - st.offers.length)));
@@ -84,7 +90,14 @@ export async function viewDeck(ctx, which) {
     const stage = app.querySelector('.dstage'); if (!stage) return;
     preload && (preload.src = ''); preload = null; top?.destroy?.(); top = null;
     const o0 = cur();
-    if (!o0) { if (!st.exhausted && !st.loading) { load().then(render); stage.innerHTML = '<div class="dempty muted">Loading…</div>'; } else endState(stage); updateBar(); return; }
+    if (!o0) {
+      if (st.exhausted) { endState(stage); updateBar(); return; }
+      if (st.loading) { stage.innerHTML = '<div class="dempty muted">Loading…</div>'; updateBar(); return; }
+      const wait = st.backoffUntil - Date.now();
+      if (wait > 0) { stage.innerHTML = '<div class="dempty muted">Waiting for connection…</div>'; clearTimeout(retryTimer); retryTimer = setTimeout(() => alive && render(), Math.min(wait, 5000)); }
+      else { load().then(render); stage.innerHTML = '<div class="dempty muted">Loading…</div>'; }
+      updateBar(); return;
+    }
     const cards = [o0, st.offers[st.idx + 1], st.offers[st.idx + 2]].filter(Boolean);
     stage.innerHTML = cards.map((o, d) => cardHtml(o, d)).reverse().join('');
     const el = stage.querySelector('.dcard.d0'); const car = mountCarousel(el, o0);
@@ -92,7 +105,7 @@ export async function viewDeck(ctx, which) {
     // next card: only its first photo is fetched ahead (thumb), never more
     const nxt = st.offers[st.idx + 1]; if (nxt && photoCount(nxt)) { preload = new Image(); preload.src = photoSrc(nxt, 0).thumb; const nel = stage.querySelector('.dcard.d1 .dtrack'); if (nel) { const im = document.createElement('img'); im.className = 'dimg'; im.draggable = false; im.alt = ''; im.src = photoSrc(nxt, 0).thumb; im.style.transform = 'none'; nel.append(im); } }
     updateBar();
-    if (st.offers.length - st.idx < 8 && !st.exhausted && !st.loading) load();
+    if (st.offers.length - st.idx < 8 && !st.exhausted && !st.loading && Date.now() >= st.backoffUntil) load();
   }
   function updateBar() {
     const n = left(); setCtx(st.name || 'Deck', 'Pending', `${n} left`);

@@ -115,7 +115,7 @@ export function mergeWithQueue(list, view, itemId, entries) {
   const gone = new Set();
   for (const e of entries) {
     if (e.kind === 'bulk') { if (e.itemId === itemId && e.status !== view) for (const id of e.ids) gone.add(String(id)); }
-    else if (e.itemId === itemId && e.status !== view) gone.add(String(e.oid));
+    else if (e.oid != null && e.itemId === itemId && e.status !== view) gone.add(String(e.oid));   // every other queue kind (order, order-reset, autopilot-resume, …) has no oid: never matches
   }
   return gone.size ? list.filter((o) => !gone.has(String(o.id))) : list;
 }

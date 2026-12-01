@@ -37,6 +37,20 @@ test('queue: deciding the same offer again before it is sent replaces the older 
   release(); await flush(); assert.deepEqual(sent, ['a:approved', 'b:approved']);
 });
 
+test('queue: a shortlist toggle and a decision for the same offer are independent entries — one never overwrites the other', async () => {
+  const sent: string[] = []; const q = createQueue({ post: async (d: any) => { sent.push(d.kind ? `${d.kind}:${d.oid}:${d.on}` : `decision:${d.oid}:${d.status}`); }, storage: mem(), setTimer });
+  q.enqueue({ itemId: 1, oid: 'a', status: 'rejected' }); q.enqueue({ kind: 'shortlist', itemId: 1, oid: 'a', on: true });
+  await flush(); assert.deepEqual(sent, ['decision:a:rejected', 'shortlist:a:true']);
+});
+
+test('queue: re-toggling the same offer\'s shortlist before it is sent replaces the older entry (last toggle wins)', async () => {
+  let release!: () => void; const gate = new Promise<void>((r) => (release = r)); const sent: string[] = [];
+  const q = createQueue({ post: async (d: any) => { await gate; sent.push(`${d.oid}:${d.on}`); }, storage: mem(), setTimer });
+  q.enqueue({ kind: 'shortlist', itemId: 1, oid: 'a', on: true });
+  q.enqueue({ kind: 'shortlist', itemId: 1, oid: 'b', on: true }); q.enqueue({ kind: 'shortlist', itemId: 1, oid: 'b', on: false });
+  release(); await flush(); assert.deepEqual(sent, ['a:true', 'b:false']);
+});
+
 test('queue: drained() resolves once everything is synced', async () => {
   const q = createQueue({ post: async () => {}, storage: mem() });
   q.enqueue({ itemId: 1, oid: 'a', status: 'rejected' }); await q.drained(); assert.equal(q.state().pending, 0);

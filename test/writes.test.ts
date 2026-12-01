@@ -30,6 +30,14 @@ test('writeRequest: kind "order-reset" and "autopilot-resume" map to their idemp
   assert.deepEqual(writeRequest({ kind: 'autopilot-resume', itemId: 9 }), { path: '/items/9/autopilot/resume', body: {} });
 });
 
+test('writeRequest: kind "shortlist" (the deck\'s cart button, and every other shortlist toggle) maps to the per-offer shortlist endpoint, gone/invalid is final', () => {
+  const w = writeRequest({ kind: 'shortlist', itemId: 4, oid: 'z', on: true });
+  assert.equal(w.path, '/items/4/offers/z/shortlist');
+  assert.deepEqual(w.body, { on: true });
+  assert.equal(w.final(404), true); assert.equal(w.final(400), true); assert.equal(w.final(500), false);
+  assert.deepEqual(writeRequest({ kind: 'shortlist', itemId: 4, oid: 'z', on: false }).body, { on: false });
+});
+
 test('writeRequest: an unrecognized shape returns null, so the caller can refuse to silently drop it', () => {
   assert.equal(writeRequest({ kind: 'something-new' }), null);
   assert.equal(writeRequest({ itemId: 1 }), null, 'a decision-shaped entry missing oid is not a decision');

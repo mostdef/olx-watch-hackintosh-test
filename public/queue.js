@@ -26,7 +26,7 @@ export function createQueue({ post, storage, setTimer = setTimeout, now = () => 
     /** Enqueue one decision; the same offer decided again replaces an older not-yet-sent entry (last decision wins, order of others kept). */
     enqueue(d) {
       const e = { ...d, ts: now(), id: `${now()}-${Math.random().toString(36).slice(2, 7)}` };
-      const j = e.kind === 'bulk' || e.oid == null ? -1 : items.findIndex((x, i) => (i > 0 || !busy) && x.kind !== 'bulk' && x.itemId === e.itemId && x.oid === e.oid);
+      const j = e.kind === 'bulk' || e.oid == null ? -1 : items.findIndex((x, i) => (i > 0 || !busy) && x.kind !== 'bulk' && x.itemId === e.itemId && x.oid === e.oid && (x.kind || null) === (e.kind || null));
       if (j >= 0 && !(busy && j === 0)) items[j] = e; else items.push(e);
       save(); emit(); pump(); return e;
     },

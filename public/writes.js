@@ -12,6 +12,7 @@ export function writeRequest(d) {
   if (d.kind === 'order-reset') return { path: '/items/order/reset', body: {} };
   if (d.kind === 'bulk') return { path: `/items/${d.itemId}/decisions`, body: { ids: d.ids, status: d.status } };
   if (d.kind === 'autopilot-resume') return { path: `/items/${d.itemId}/autopilot/resume`, body: {} };
+  if (d.kind === 'shortlist') return { path: `/items/${d.itemId}/offers/${d.oid}/shortlist`, body: { on: d.on }, final: (s) => s === 400 || s === 404 };
   if (!d.kind && d.itemId != null && d.oid != null) return { path: `/items/${d.itemId}/offers/${d.oid}/decision`, body: { status: d.status }, final: (s) => s === 400 || s === 404 };
   return null; // unrecognized shape: the caller must treat this as a bug (never retried, never silently dropped either)
 }

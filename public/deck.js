@@ -2,6 +2,7 @@
 import { normalizeSort, DEFAULT_SORT, sortShort } from './sorts.js';
 import { createArbiter, stamp, photoWindow, prefetchIndex, clampIndex, DEFAULTS } from './gesture.js';
 import { photoSrc, photoCount } from './photos.js';
+import { cartIcon } from './icons.js';
 
 export async function viewDeck(ctx, which) {
   const { app, api, esc, money, toast, queue, openMoveSheet, openSheet, closeSheet, ctxHtml, setCtx, setPending, getPending, onLeave, onReconnect, store, ago, refreshBadge, sorts, openSortSheet } = ctx;
@@ -24,7 +25,7 @@ export async function viewDeck(ctx, which) {
       const limit = Math.min(500, st.seen.size + (reset ? 40 : 40));
       const d = await api(`/items/${itemId}/deck?sort=${sort}&limit=${limit}`, { fresh: reset });
       st.name = d.item?.name ?? st.name; st.median = d.median; st.yearCap = !!d.item?.year_cap; st.total = d.total;
-      const mine = new Set(queue.list().filter((e) => e.kind !== 'bulk' && e.status !== 'pending').map((e) => `${e.itemId}:${e.oid}`));
+      const mine = new Set(queue.list().filter((e) => e.kind == null && e.status !== 'pending').map((e) => `${e.itemId}:${e.oid}`));   // only decisions push a card out of the deck — a queued shortlist toggle must not
       const bulkIds = new Set(queue.list().filter((e) => e.kind === 'bulk' && e.status !== 'pending').flatMap((e) => e.ids.map((x) => `${e.itemId}:${x}`)));
       let added = 0;
       for (const o of d.offers) { const k = `${o.item_id ?? itemId}:${o.id}`; if (st.seen.has(k) || mine.has(k) || bulkIds.has(k)) continue; st.seen.add(k); st.offers.push(o); added++; }
@@ -113,6 +114,8 @@ export async function viewDeck(ctx, which) {
     const bar = app.querySelector('.dprog i'); if (bar) bar.style.width = pctDone + '%';
     const u = app.querySelector('[data-act=undo]'); if (u) { u.disabled = !st.hist.length; u.dataset.n = st.hist.length || ''; }
     for (const b of app.querySelectorAll('[data-act=approve],[data-act=reject],[data-act=move]')) b.disabled = !cur();
+    const cb = app.querySelector('[data-act=shortlist]');
+    if (cb) { const o = cur(), on = !!o?.shortlisted; cb.disabled = !o; cb.classList.toggle('on', on); cb.setAttribute('aria-label', on ? 'Remove from shopping list' : 'Add to shopping list'); cb.innerHTML = cartIcon(on); }
   }
   async function endState(stage) {
     const s = st.sess; let next = null;
@@ -131,6 +134,15 @@ export async function viewDeck(ctx, which) {
     const o = cur(); if (!o) return; const iid = o.item_id ?? itemId;
     queue.enqueue({ itemId: iid, oid: o.id, status }); st.hist.push({ o, iid, status }); if (st.hist.length > 10) st.hist.shift();
     st.sess[status]++; (status === 'rejected' ? st.rejTitles : st.apprTitles).push(o.title); if (st.rejTitles.length > 30) st.rejTitles.shift(); if (st.apprTitles.length > 30) st.apprTitles.shift(); st.idx++; st.total = Math.max(0, st.total - 1); setPending(Math.max(0, getPending() - 1)); render();
+  }
+  /** Toggle "shopping list" for the card on screen — orthogonal to the swipe decision: never approves, rejects, or advances the deck.
+   *  Posted through the same write queue as every other change here, so it survives a dropped connection and is retried in order. */
+  function toggleCart() {
+    const o = cur(); if (!o) return; const iid = o.item_id ?? itemId, on = !o.shortlisted;
+    o.shortlisted = on;
+    queue.enqueue({ kind: 'shortlist', itemId: iid, oid: o.id, on });
+    updateBar();
+    toast(on ? 'Added to shopping list' : 'Removed from shopping list');
   }
   /** "Tune this item": open the existing Edit-search form on Filters (Exclude focused) with this session's rejects as suggestions; saving returns to this deck. */
   function tune(focus = 'exclude') {
@@ -251,10 +263,10 @@ export async function viewDeck(ctx, which) {
       <div class="ctxbar deckbar" id="ctx"><a class="dback" href="#/inbox" aria-label="Back to categories">‹</a><button type="button" class="ctx" id="ctx-b"><span class="ctx-t"></span></button><button type="button" class="btn sm" id="dtools" aria-label="Sort and quick filters">⋯</button></div>
       <div class="dprog"><i></i></div>
       <div class="dstage"><div class="dempty muted">Loading…</div></div>
-      <div class="dctl"><button class="rb no" data-act="reject" aria-label="Reject">✕</button><button class="rb sm" data-act="undo" aria-label="Undo last decision">↺</button><button class="rb sm" data-act="move" aria-label="Move to another item">↑</button><button class="rb ok" data-act="approve" aria-label="Approve">✓</button></div>
+      <div class="dctl"><button class="rb no" data-act="reject" aria-label="Reject">✕</button><button class="rb sm" data-act="undo" aria-label="Undo last decision">↺</button><button class="rb sm" data-act="move" aria-label="Move to another item">↑</button><button class="rb ok" data-act="approve" aria-label="Approve">✓</button><button type="button" class="rb cart" data-act="shortlist" aria-label="Add to shopping list">${cartIcon(false)}</button></div>
       <div class="dhint" ${store.get('deckhint', '') === 'x' ? 'hidden' : ''}><span>Drag the <b>info area</b> → approve · ← reject · ↑ move. Drag the <b>photo</b> (or tap its edges) to flip photos; tap the photo to enlarge.</span><button type="button" class="btn sm" data-hint-x>Got it</button></div></div>`;
   app.querySelector('.deck').addEventListener('click', (e) => {
-    const a = e.target.closest('[data-act]')?.dataset.act; if (a === 'approve') act('approved'); else if (a === 'reject') act('rejected'); else if (a === 'undo') undo(); else if (a === 'move') startMove();
+    const a = e.target.closest('[data-act]')?.dataset.act; if (a === 'approve') act('approved'); else if (a === 'reject') act('rejected'); else if (a === 'undo') undo(); else if (a === 'move') startMove(); else if (a === 'shortlist') toggleCart();
     if (e.target.closest('[data-unmove]')) { e.stopPropagation(); startMove(true); }
     if (e.target.closest('[data-hint-x]')) { store.set('deckhint', 'x'); app.querySelector('.dhint').hidden = true; }
     if (e.target.closest('[data-tune]')) tune('exclude');

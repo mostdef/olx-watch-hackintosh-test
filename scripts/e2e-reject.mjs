@@ -130,6 +130,22 @@ await step('Deck: button approve / reject / undo hit the server', async () => {
   await sleep(1200); const s1 = await status(D.id, o1), s2 = await status(D.id, o2);
   await tap('[data-act=undo]'); await sleep(1500); const s3 = await status(D.id, o2);
   return s1 === 'approved' && s2 === 'rejected' && s3 === 'pending' ? 'approved, rejected, undo restored pending' : `FAIL ${s1}/${s2}/${s3}`; });
+await step('Deck: cart button adds the card on screen to the shopping list without deciding or advancing it, and it shows up in the Shopping list tab', async () => {
+  const oid = await ev(`document.querySelector('.dcard.d0').dataset.oid`);
+  const before = await ev(`document.querySelector('[data-act=shortlist]').classList.contains('on')`);
+  await tap('[data-act=shortlist]'); await sleep(900);
+  const sameCard = (await ev(`document.querySelector('.dcard.d0').dataset.oid`)) === oid;
+  const on = await ev(`document.querySelector('[data-act=shortlist]').classList.contains('on')`);
+  const label = await ev(`document.querySelector('[data-act=shortlist]').getAttribute('aria-label')`);
+  const inList = (await api(`/items/${D.id}/offers?view=shortlist`)).some((o) => o.id === oid);
+  const stillPending1 = (await status(D.id, oid)) === 'pending';
+  await tap('[data-act=shortlist]'); await sleep(900);   // toggle back off, leaving the deck/list as found
+  const off = await ev(`document.querySelector('[data-act=shortlist]').classList.contains('on')`);
+  const outOfList = !(await api(`/items/${D.id}/offers?view=shortlist`)).some((o) => o.id === oid);
+  const stillPending2 = (await status(D.id, oid)) === 'pending';
+  return !before && sameCard && on && /Remove from shopping list/.test(label || '') && inList && stillPending1 && !off && outOfList && stillPending2
+    ? 'added to the shopping list (found in the Shopping list tab) without deciding the card; removed again on second tap'
+    : `FAIL before=${before} sameCard=${sameCard} on=${on} label="${label}" inList=${inList} pending1=${stillPending1} off=${off} outOfList=${outOfList} pending2=${stillPending2}`; });
 await step('Deck: swipe on the INFO area right = approve, left = reject; a photo drag never decides', async () => {
   const cur = () => ev(`document.querySelector('.dcard.d0').dataset.oid`);
   let g = await geo('.dcard.d0 .din'); const a = await cur(); await swipe(g.x + 60, g.y + 40, g.x + 320, g.y + 50); await sleep(1500);

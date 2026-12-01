@@ -22,6 +22,7 @@ const money = (v, cur = 'PLN') => v == null ? '—' : `${PLN.format(Math.round(v
 const srcName = (o) => o.source === 'vinted' ? 'Vinted' : 'OLX';
 const dt = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const d0 = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short' });
+const hm = new Intl.DateTimeFormat('pl-PL', { hour: '2-digit', minute: '2-digit' });
 const ago = (iso) => {
   if (!iso) return 'never';
   const s = (Date.now() - Date.parse(iso)) / 1000;
@@ -360,7 +361,8 @@ async function refreshShell(overview) {
   const st = overview?.scheduler ?? await api('/status');
   const anyRun = overview?.items?.some((i) => i.running) || st.running;
   const dot = st.blocked ? 'bad' : anyRun ? 'run' : '';
-  $('#status').innerHTML = `<span class="dotlive ${dot}"></span><span>${anyRun ? 'Scraping…' : st.last_ok_at ? 'Last scan ' + ago(st.last_ok_at) : 'No scan yet'}${st.photos_pending ? ` · ${st.photos_pending} photo sets downloading` : ''}${st.schedule ? ` · auto every ${st.interval_hours}h` : ' · auto-scan off'}${mailBit(st.mail)}</span>`;
+  const nextBit = st.schedule ? (anyRun ? '' : st.next_scan_at ? ` · next scan around ${hm.format(Date.parse(st.next_scan_at))}` : '') : ' · auto-scan off';
+  $('#status').innerHTML = `<span class="dotlive ${dot}"></span><span>${anyRun ? 'Scraping…' : st.last_ok_at ? 'Last scan ' + ago(st.last_ok_at) : 'No scan yet'}${st.photos_pending ? ` · ${st.photos_pending} photo sets downloading` : ''}${nextBit}${mailBit(st.mail)}</span>`;
   $('#banner').innerHTML = st.blocked ? `<div class="warn"><b>OLX appears to be blocking automated access</b> (${esc(st.blocked.message || 'HTTP 403/429')}) since ${ago(st.blocked.started_at)}. Scraping is paused for a few hours to stay polite; data collected so far is intact.</div>` : '';
   return anyRun;
 }

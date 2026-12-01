@@ -17,6 +17,7 @@ import { buildVintedSearchUrl } from './search.ts';
 import { scopeReason } from '../olx/search.ts';
 import { ingestObservation } from '../core/ingest.ts';
 import { emit, holdScan, recordResult } from '../core/scanlog.ts';
+import { shuffled } from '../core/schedule.ts';
 import type { ItemRow, RunSummary } from '../scraper.ts';
 
 const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
@@ -138,7 +139,7 @@ export function backfillPhotosVinted(db: DB, client: VintedClient, limit = 5000)
 }
 
 export async function scrapeAllVinted(db: DB, client: VintedClient, opts: { onlyUnscanned?: boolean; photos?: boolean } = {}): Promise<RunSummary[]> {
-  const items = db.prepare(`SELECT id, name FROM items WHERE enabled=1 AND vinted_enabled=1 ${opts.onlyUnscanned ? 'AND baseline_at IS NULL' : ''} ORDER BY id`).all() as { id: number; name: string }[];
+  const items = shuffled(db.prepare(`SELECT id, name FROM items WHERE enabled=1 AND vinted_enabled=1 ${opts.onlyUnscanned ? 'AND baseline_at IS NULL' : ''} ORDER BY id`).all() as { id: number; name: string }[]);
   const out: RunSummary[] = [];
   if (!items.length) return out;
   const release = holdScan();

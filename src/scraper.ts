@@ -10,6 +10,7 @@ import { buildSearchUrl, scopeReason } from './olx/search.ts';
 import { ingestObservation } from './core/ingest.ts';
 import { bump } from './core/version.ts';
 import { emit, holdScan, recordResult } from './core/scanlog.ts';
+import { shuffled } from './core/schedule.ts';
 
 export interface ItemRow {
   id: number; name: string; query: string; category_path: string | null; search_url: string | null;
@@ -159,7 +160,8 @@ export function backfillPhotos(db: DB, client: OlxClient, limit = 5000) {
 }
 
 export async function scrapeAll(db: DB, client: OlxClient, opts: { onlyUnscanned?: boolean; photos?: boolean } = {}): Promise<RunSummary[]> {
-  const items = db.prepare(`SELECT id, name FROM items WHERE enabled=1 ${opts.onlyUnscanned ? 'AND baseline_at IS NULL' : ''} ORDER BY id`).all() as { id: number; name: string }[];
+  // shuffled so a pass doesn't ask OLX for the same items in the same order every time
+  const items = shuffled(db.prepare(`SELECT id, name FROM items WHERE enabled=1 ${opts.onlyUnscanned ? 'AND baseline_at IS NULL' : ''} ORDER BY id`).all() as { id: number; name: string }[]);
   const out: RunSummary[] = [];
   if (!items.length) return out;
   const release = holdScan();

@@ -26,16 +26,20 @@ function setup(items: [number, string, string, number][]) {
 }
 const texts = () => scanSession()!.events.map((e) => `${e.type}/${e.level}: ${e.text}`);
 
-test('scan all: start, item, page N of M with running counts, done, partial, failure, summary — in order', async () => {
+test('scan all: start, item, page N of M with running counts, done, partial, failure, summary — in order (items run in a shuffled order, one at a time)', async () => {
   const db = setup([[101, 'Alpha', 'xr600r', 4], [102, 'Many', 'many', 1], [103, 'Broken', 'fail', 4], [104, 'Half', 'half', 4]]);
   await scrapeAll(db, fakeClient(), { photos: false });
   const t = texts(), s = scanSession()!;
   assert.equal(scanActive(), false); assert.deepEqual(s.events.map((e) => e.seq), s.events.map((_, i) => i + 1));
   assert.match(t[0], /^start\/info: Scanning 4 items/);
-  assert.equal(t[1], 'item/info: Alpha — scanning…');
-  assert.match(t[2], /^page\/info: Alpha — page 1\/\d — \d+ found, \d+ match your filters, \d+ new$/); assert.match(t[3], /^page\/info: Alpha — page 2\/\d+ — /);
+  const startA = t.findIndex((x) => x === 'item/info: Alpha — scanning…');
+  assert.ok(startA > 0);
+  assert.match(t[startA + 1], /^page\/info: Alpha — page 1\/\d — \d+ found, \d+ match your filters, \d+ new$/); assert.match(t[startA + 2], /^page\/info: Alpha — page 2\/\d+ — /);
   const doneA = t.find((x) => x.startsWith('item_done') && x.includes('Alpha'))!; assert.match(doneA, /^item_done\/(ok|warn): Alpha — done \((ok|partial)\) — \d+ offers, \d+ new, 0 price changes/);
-  assert.ok(t.indexOf(doneA) > 3 && t.indexOf(doneA) < t.findIndex((x) => x.startsWith('item/info: Many')), 'an item finishes before the next one starts');
+  assert.ok(t.indexOf(doneA) > startA);
+  // items run one at a time, whatever (shuffled) order they land in: each one only starts once the previous is fully done
+  const itemLines = t.filter((x) => x.startsWith('item/info:') || x.startsWith('item_done'));
+  for (let k = 1; k < itemLines.length; k++) if (itemLines[k].startsWith('item/info:')) assert.ok(itemLines[k - 1].startsWith('item_done'), 'an item only starts once the previous one is done');
   assert.ok(t.some((x) => /^item_done\/warn: Many — done \(partial\) — .*Fetched 1 of \d+ result pages \(max_pages cap\) — removal detection skipped/.test(x)), 'partial says so, in the same words as today');
   assert.ok(t.some((x) => x === 'item_done/error: Broken — FAILED (error): HTTP 504 for ' + x.split('HTTP 504 for ')[1]), 'the 504 is in the log');
   const half = t.findIndex((x) => /^note\/error: Half — page 2 failed: HTTP 504/.test(x)); assert.ok(half > 0, 'a failing page is reported the moment it happens'); assert.match(t[half + 1], /^item_done\/warn: Half — done \(partial\) — .*Stopped after 1 page\(s\): HTTP 504/);

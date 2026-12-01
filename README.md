@@ -27,13 +27,13 @@ npm test              # parser fixtures + approval / price-history / stats logic
 npm run typecheck
 ```
 
-Keep it running in a terminal (or `launchd`/`pm2`) to get the "few times a day" schedule; stopping it just pauses scanning.
+Keep it running in a terminal (or `launchd`/`pm2`) to get the "roughly hourly" schedule; stopping it just pauses scanning.
 
 | env var | default | |
 |---|---|---|
 | `BASE_URL` | `http://localhost:PORT` | public address used in digest links |
 | `PORT` | 4747 | UI port (binds 127.0.0.1 only) |
-| `OLX_WATCH_INTERVAL_HOURS` | 6 | scheduler interval |
+| `OLX_WATCH_INTERVAL_HOURS` | 1 | scheduler base interval; the actual gap is randomised ±1/3 around it each pass, so traffic doesn't land on a fixed clock |
 | `OLX_WATCH_SCHEDULE` | on | `off` disables the scheduler |
 | `OLX_WATCH_DELAY_MS` | 3000 | min delay between OLX page requests (+40 % jitter) |
 | `OLX_WATCH_CACHE_MIN` | 20 | listing-page cache TTL |
